@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fahmusic — APK Preview</title>
+  <link rel="icon" type="image/png" href="logo-mark.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #080406;
+      --bar: #12090d;
+      --border: rgba(255, 210, 195, 0.14);
+      --text: #fff8f5;
+      --muted: #d4b8ae;
+      --accent: #ff6b6b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Hind Siliguri", system-ui, sans-serif;
+      overflow: hidden;
+    }
+    .bar {
+      height: 56px;
+      padding: 0 18px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bar-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+    }
+    .bar-title img { width: 26px; height: 26px; }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      background: #1c1c22;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: 0.84rem;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover { color: var(--text); background: #26262e; }
+    .btn.active { background: var(--accent); color: #052010; font-weight: 700; border-color: transparent; }
+
+    .stage {
+      height: calc(100dvh - 56px);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 18px;
+      padding: 16px;
+      overflow: hidden;
+    }
+    .stage.only-web { grid-template-columns: 1fr; }
+    .stage.only-web .phone-col { display: none; }
+    .stage.only-apk { grid-template-columns: 1fr; justify-items: center; }
+    .stage.only-apk .web-col { display: none; }
+
+    .pane-label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      background: rgba(255, 107, 107, 0.18);
+      color: var(--accent);
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .web-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .web-frame-wrap {
+      flex: 1;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0b0b0d;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+    .web-frame-wrap iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    .phone-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 0;
+    }
+    .phone-shell {
+      width: 390px;
+      max-width: 92vw;
+      height: 100%;
+      max-height: 820px;
+      background: #050507;
+      border-radius: 40px;
+      border: 8px solid #26262d;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .android-status {
+      height: 30px;
+      background: #08080a;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      font-size: 0.72rem;
+      color: #d4d4d8;
+      flex-shrink: 0;
+    }
+    .punch-hole {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #1c1c22;
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    .phone-screen {
+      flex: 1;
+      min-height: 0;
+      background: #0b0b0d;
+    }
+    .phone-screen iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+    .gesture-bar {
+      height: 18px;
+      background: #08080a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .gesture-bar::after {
+      content: "";
+      width: 110px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.35);
+    }
+
+    @media (max-width: 1020px) {
+      body { overflow: auto; }
+      .stage {
+        height: auto;
+        grid-template-columns: 1fr;
+        justify-items: center;
+      }
+      .web-col { width: 100%; height: 68vh; }
+      .phone-shell { height: 760px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-title">
+      <img id="previewBrandLogo" src="logo-coral-sunset.png" alt="Fahmusic" style="border-radius:6px" />
+      <span>Fahmusic — APK Preview</span>
+    </div>
+    <div class="controls">
+      <button class="btn active" data-mode="apk">APK Only</button>
+      <select class="btn" id="sizeSelect" aria-label="Phone size">
+        <option value="390">Standard (390px)</option>
+        <option value="360">Compact (360px)</option>
+        <option value="412">Large (412px)</option>
+      </select>
+    </div>
+  </header>
+
+  <main class="stage only-apk" id="stage">
+    <section class="web-col">
+      <div class="pane-label">
+        <span>ডেস্কটপ ওয়েবসাইট</span>
+        <span class="badge">Web PWA</span>
+      </div>
+      <div class="web-frame-wrap">
+        <iframe src="/" title="Fahmusic Web Preview"></iframe>
+      </div>
+    </section>
+
+    <section class="phone-col">
+      <div class="pane-label" style="width:100%">
+        <span>Android APK Preview</span>
+        <span class="badge">Standalone UI</span>
+      </div>
+      <div class="phone-shell" id="phoneShell">
+        <div class="android-status">
+          <span id="clock">9:41</span>
+          <span class="punch-hole"></span>
+          <span>5G ▮▮▮ 92%</span>
+        </div>
+        <div class="phone-screen">
+          <iframe src="/" title="Fahmusic APK Preview"></iframe>
+        </div>
+        <div class="gesture-bar"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const stage = document.getElementById("stage");
+    const phoneShell = document.getElementById("phoneShell");
+    const sizeSelect = document.getElementById("sizeSelect");
+
+    document.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("[data-mode]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        stage.className = btn.dataset.mode === "both" ? "stage" : `stage only-${btn.dataset.mode}`;
+      };
+    });
+
+    sizeSelect.onchange = () => {
+      phoneShell.style.width = `${sizeSelect.value}px`;
+    };
+
+    const tick = () => {
+      const d = new Date();
+      document.getElementById("clock").textContent =
+        `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    };
+    tick();
+    setInterval(tick, 30000);
+
+    window.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "fahmusic-theme-logo" && e.data.logo) {
+        const logo = document.getElementById("previewBrandLogo");
+        if (logo) logo.src = e.data.logo;
+        const fav = document.querySelector('link[rel="icon"]');
+        if (fav) fav.setAttribute("href", e.data.logo);
+      }
+    });
+  </script>
+</body>
+</html>

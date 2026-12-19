@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0608" />
+  <title>Fahmusic</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" href="logo-mark.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <main class="content-scroll" id="contentScroll">
+      <!-- HOME -->
+      <section class="view active" id="view-home">
+        <header class="sp-top-bar">
+          <img class="avatar" src="logo-mark.png" alt="Profile" data-open-profile />
+          <div class="filter-pills" id="homeFilterPills">
+            <button class="sp-pill active" data-home-filter="all">All</button>
+            <button class="sp-pill" data-home-filter="music">Music</button>
+            <button class="sp-pill" data-home-filter="radio">Radio</button>
+            <button class="sp-pill" data-home-filter="audiobooks">Audiobooks</button>
+            <button class="sp-pill" data-home-filter="wrapped">Wrapped</button>
+          </div>
+        </header>
+
+        <div id="homeAllContent">
+          <div class="quick-grid" id="quickGrid"></div>
+
+          <div class="section-block" id="radioSection">
+            <div class="section-head"><h2>Live Radio</h2></div>
+            <div class="h-scroll" id="radioStationsGrid"></div>
+          </div>
+
+          <div id="homeSectionsContainer">
+            <div class="loading-box">Loading music...</div>
+          </div>
+        </div>
+
+        <div id="audiobooksSection" hidden>
+          <div class="section-head"><h2>Audiobooks</h2></div>
+          <div id="audiobooksContainer" class="loading-box">Loading audiobooks...</div>
+        </div>
+
+        <div id="wrappedSection" hidden></div>
+      </section>
+
+      <!-- SEARCH -->
+      <section class="view" id="view-search">
+        <header class="sp-top-bar">
+          <img class="avatar" src="logo-mark.png" alt="Profile" data-open-profile />
+          <h1 class="page-title">Search</h1>
+        </header>
+
+        <form class="sp-search-bar" id="topbarSearchForm">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79L20 21.5 21.5 20l-6-6zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <input id="searchInput" type="search" placeholder="What do you want to listen to?" autocomplete="off" />
+          <button type="button" class="clear-search" id="clearSearchBtn" aria-label="Clear" hidden>×</button>
+        </form>
+
+        <div id="browseSection">
+          <h3 class="sub-heading">Browse all</h3>
+          <div class="browse-grid" id="browseGrid"></div>
+        </div>
+
+        <div id="searchResultsContainer" hidden></div>
+      </section>
+
+      <!-- YOUR LIBRARY -->
+      <section class="view" id="view-library">
+        <header class="sp-top-bar">
+          <img class="avatar" src="logo-mark.png" alt="Profile" data-open-profile />
+          <h1 class="page-title" style="flex:1">Your Library</h1>
+          <button class="icon-btn plus-btn" id="btnNewPlaylistLib" title="Create">+</button>
+        </header>
+
+        <div class="filter-pills" id="libraryTabs" style="margin-bottom:16px">
+          <button class="sp-pill active" data-tab="playlists">Playlists</button>
+          <button class="sp-pill" data-tab="liked">Liked</button>
+          <button class="sp-pill" data-tab="offline">Downloads</button>
+        </div>
+
+        <div id="libraryContainer"></div>
+      </section>
+
+      <!-- DOWNLOADS -->
+      <section class="view" id="view-downloads">
+        <header class="sp-top-bar">
+          <img class="avatar" src="logo-mark.png" alt="Profile" data-open-profile />
+          <h1 class="page-title" style="flex:1">Downloads</h1>
+          <button class="text-muted-btn" id="btnClearDownloadsTop">Clear</button>
+        </header>
+        <div id="downloadsContainer"></div>
+      </section>
+
+      <!-- HISTORY (RECENTS) -->
+      <section class="view" id="view-history">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <h1 class="page-title" style="flex:1">Recents</h1>
+          <button class="text-muted-btn" id="btnClearHistoryTop">Clear</button>
+        </header>
+        <div id="historyContainer"></div>
+      </section>
+
+      <!-- PLAYLIST DETAIL -->
+      <section class="view" id="view-playlist">
+        <div id="playlistDetailContainer"></div>
+      </section>
+
+      <!-- PROFILE SUB-VIEWS: STATS / UPDATES / MESSAGES -->
+      <section class="view" id="view-stats">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <h1 class="page-title">Listening stats</h1>
+        </header>
+        <div id="statsContainer"></div>
+      </section>
+
+      <section class="view" id="view-updates">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <h1 class="page-title">Your updates</h1>
+        </header>
+        <div class="update-list">
+          <div class="update-card">
+            <span class="update-tag">NEW</span>
+            <h3>Fahmusic v1.0 is live</h3>
+            <p class="muted small">Free ad-less YouTube audio streaming, Live Radio, Audiobooks, Wrapped, Collaborative Playlists, Blend, synced lyrics & offline downloads.</p>
+          </div>
+          <div class="update-card">
+            <span class="update-tag">AUDIOBOOKS</span>
+            <h3>Audiobooks tab added</h3>
+            <p class="muted small">Tap Audiobooks from the Home filter bar to listen to Bangla & English audio stories.</p>
+          </div>
+          <div class="update-card">
+            <span class="update-tag">WRAPPED</span>
+            <h3>Your Wrapped is ready</h3>
+            <p class="muted small">Check your top tracks, top artists and total listening time in Home → Wrapped.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-messages">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <h1 class="page-title">Messages</h1>
+        </header>
+        <div id="messagesContainer"></div>
+      </section>
+
+      <!-- SETTINGS AND PRIVACY -->
+      <section class="view" id="view-settings">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <h1 class="page-title">Settings and privacy</h1>
+          <span class="status-dot" id="serverStatus" style="margin-left:auto" title="Server status"></span>
+        </header>
+
+        <div class="settings-section">
+          <h3>Theme</h3>
+          <p class="muted small" style="margin-bottom:12px">Choose your Liquid Glass appearance</p>
+          <div class="theme-grid" id="themeGrid"></div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Playback</h3>
+          <label class="toggle-row">
+            <div>
+              <strong>Autoplay (Song Radio)</strong>
+              <div class="muted small">Keep playing similar songs when your queue ends</div>
+            </div>
+            <input type="checkbox" id="settingAutoRadio" checked />
+          </label>
+          <label class="toggle-row">
+            <div>
+              <strong>Save offline copy</strong>
+              <div class="muted small">Keep downloaded tracks playable without internet</div>
+            </div>
+            <input type="checkbox" id="settingSaveOfflineCopy" checked />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <h3>Privacy & Storage</h3>
+          <p class="muted small" id="storageStats">Loading...</p>
+          <div class="btn-group">
+            <button class="sp-outline-btn" id="btnClearHistory">Clear history</button>
+            <button class="sp-outline-btn danger" id="btnClearOffline">Clear downloads</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Server URL (Preview / Optional)</h3>
+          <p class="muted small">Leave blank for default. Use your PC IP when testing on phone.</p>
+          <div class="form-row">
+            <input id="apiBaseInput" type="url" placeholder="http://192.168.x.x:8000" />
+            <button class="sp-green-btn" id="saveApiBaseBtn">Save</button>
+          </div>
+          <div class="small" id="apiTestResult" style="margin-top:8px"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Spotify Mini-Player + 5-Item Bottom Nav -->
+    <div class="bottom-chrome">
+      <div class="mini-player" id="miniPlayer">
+        <div class="mini-row" id="openNowPlayingBtn">
+          <img id="playerThumb" src="logo-mark.png" alt="" />
+          <div class="mini-meta">
+            <div id="playerTitle" class="ellipsis">Not playing</div>
+            <div id="playerArtist" class="ellipsis muted small">Tap a song to listen</div>
+          </div>
+          <button class="icon-btn" id="btnLikeCurrent" aria-label="Like">♡</button>
+          <button class="icon-btn play-icon" id="btnPlayPause" aria-label="Play or Pause">▶</button>
+        </div>
+        <div class="mini-progress"><div id="miniProgressFill"></div></div>
+      </div>
+
+      <nav class="bottom-nav">
+        <button class="bnav-item active" data-nav="home">
+          <svg viewBox="0 0 24 24"><path d="M12.5 3.25a.75.75 0 00-1 0L3.5 10v10.25a.75.75 0 00.75.75h5a.75.75 0 00.75-.75v-5.5h4v5.5a.75.75 0 00.75.75h5a.75.75 0 00.75-.75V10l-8-6.75z"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="bnav-item" data-nav="search">
+          <svg viewBox="0 0 24 24"><path d="M10.53 1.78a8.75 8.75 0 105.78 15.32l4.84 4.84 1.06-1.06-4.84-4.84A8.75 8.75 0 0010.53 1.78zm-7.25 8.75a7.25 7.25 0 1114.5 0 7.25 7.25 0 01-14.5 0z"/></svg>
+          <span>Search</span>
+        </button>
+        <button class="bnav-item" data-nav="library">
+          <svg viewBox="0 0 24 24"><path d="M3 22a1 1 0 01-1-1V3a1 1 0 012 0v18a1 1 0 01-1 1zM15.5 2.134A1 1 0 0014 3v18a1 1 0 001 1h6a1 1 0 001-1V6.464a1 1 0 00-.5-.866l-6-3.464zM9 2a1 1 0 00-1 1v18a1 1 0 102 0V3a1 1 0 00-1-1z"/></svg>
+          <span>Your Library</span>
+        </button>
+        <button class="bnav-item" data-nav="downloads">
+          <svg viewBox="0 0 24 24"><path d="M12 3a1 1 0 011 1v9.59l3.3-3.3a1 1 0 111.4 1.42l-5 5a1 1 0 01-1.4 0l-5-5a1 1 0 111.4-1.42l3.3 3.3V4a1 1 0 011-1zM5 19a1 1 0 011-1h12a1 1 0 110 2H6a1 1 0 01-1-1z"/></svg>
+          <span>Downloads</span>
+        </button>
+        <button class="bnav-item" id="btnNavCreate">
+          <svg viewBox="0 0 24 24"><path d="M12 4a1 1 0 011 1v6h6a1 1 0 110 2h-6v6a1 1 0 11-2 0v-6H5a1 1 0 110-2h6V5a1 1 0 011-1z"/></svg>
+          <span>Create</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Profile Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="profileDrawer" hidden>
+    <aside class="profile-drawer">
+      <div class="drawer-head">
+        <img class="drawer-avatar" src="logo-mark.png" alt="Fahmusic" />
+        <div>
+          <strong>Fahmusic User</strong>
+          <div class="muted small">Free • No Ads</div>
+        </div>
+      </div>
+      <div class="drawer-divider"></div>
+      <button class="drawer-item" data-profile-action="stats">
+        <span>Listening stats</span>
+      </button>
+      <button class="drawer-item" data-profile-action="recents">
+        <span>Recents</span>
+      </button>
+      <button class="drawer-item" data-profile-action="updates">
+        <span>Your updates</span>
+      </button>
+      <button class="drawer-item" data-profile-action="settings">
+        <span>Settings and privacy</span>
+      </button>
+      <button class="drawer-item" data-profile-action="invite">
+        <span>Invite friend</span>
+      </button>
+      <button class="drawer-item" data-profile-action="messages">
+        <span>Messages</span>
+      </button>
+    </aside>
+  </div>
+
+  <!-- Create Bottom Sheet (Playlist / Collaborative Playlist / Blend) -->
+  <div class="drawer-backdrop sheet-bottom-backdrop" id="createSheet" hidden>
+    <div class="create-sheet">
+      <button class="create-opt" data-create-type="playlist">
+        <span class="create-ico">♪</span>
+        <div>
+          <strong>Playlist</strong>
+          <div class="muted small">Build a playlist with songs</div>
+        </div>
+      </button>
+      <button class="create-opt" data-create-type="collab">
+        <span class="create-ico">👥</span>
+        <div>
+          <strong>Collaborative Playlist</strong>
+          <div class="muted small">Share a code & build together with friends</div>
+        </div>
+      </button>
+      <button class="create-opt" data-create-type="blend">
+        <span class="create-ico">◎</span>
+        <div>
+          <strong>Blend</strong>
+          <div class="muted small">Mix your music taste with a friend</div>
+        </div>
+      </button>
+    </div>
+  </div>
+
+  <!-- Full-Screen Spotify Now Playing -->
+  <div class="modal-backdrop sheet-backdrop" id="nowPlayingModal" hidden>
+    <div class="now-playing-sheet">
+      <div class="sheet-header">
+        <button class="icon-btn" id="closeNowPlayingBtn">⌄</button>
+        <div class="playing-from">
+          <span>PLAYING FROM</span>
+          <strong id="playingFromLabel">Fahmusic</strong>
+        </div>
+        <button class="icon-btn" id="sheetSleepBtn" title="Sleep timer">☾</button>
+      </div>
+
+      <div class="sheet-body" id="sheetTabPlayer">
+        <img id="sheetThumb" class="sheet-art" src="logo-mark.png" alt="" />
+        <div class="sheet-info">
+          <div style="min-width:0;flex:1">
+            <h2 id="sheetTitle" class="ellipsis">Not playing</h2>
+            <p id="sheetArtist" class="muted ellipsis">Fahmusic</p>
+          </div>
+          <button class="icon-btn big" id="sheetLikeBtn">♡</button>
+        </div>
+
+        <div class="sheet-seek">
+          <input type="range" id="sheetSeekBar" min="0" max="100" value="0" step="0.1" />
+          <div class="sheet-times">
+            <span id="sheetCurrentTime">0:00</span>
+            <span id="sheetDurationTime">0:00</span>
+          </div>
+        </div>
+
+        <div class="sheet-controls">
+          <button class="icon-btn" id="sheetShuffleBtn">⇄</button>
+          <button class="icon-btn big" id="sheetPrevBtn">⏮</button>
+          <button class="white-play-circle" id="sheetPlayBtn">▶</button>
+          <button class="icon-btn big" id="sheetNextBtn">⏭</button>
+          <button class="icon-btn" id="sheetRepeatBtn">↻</button>
+        </div>
+
+        <div class="sheet-utils">
+          <button class="util-btn" id="sheetRadioBtn">Radio ON</button>
+          <button class="util-btn" id="sheetDownloadBtn">↓ Save</button>
+          <button class="util-btn" id="sheetPlaylistBtn">+ Add</button>
+          <button class="util-btn" data-sheet-tab="lyrics">Lyrics</button>
+          <button class="util-btn" data-sheet-tab="queue">Queue</button>
+        </div>
+      </div>
+
+      <div class="sheet-body" id="sheetTabLyrics" hidden>
+        <div class="sub-sheet-head">
+          <h3>Lyrics</h3>
+          <button class="text-green-btn" data-sheet-tab="player">Back</button>
+        </div>
+        <div id="lyricsContainer" class="lyrics-card">
+          <p class="muted">Play a song to view lyrics.</p>
+        </div>
+      </div>
+
+      <div class="sheet-body" id="sheetTabQueue" hidden>
+        <div class="sub-sheet-head">
+          <h3>Queue</h3>
+          <div style="display:flex;gap:12px">
+            <button class="text-green-btn" id="btnRefreshRadio">Refresh Radio</button>
+            <button class="text-white-btn" data-sheet-tab="player">Back</button>
+          </div>
+        </div>
+        <div id="queueList" class="track-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dialog Modal -->
+  <div class="modal-backdrop" id="dialogModal" hidden>
+    <div class="dialog-card">
+      <div class="dialog-head">
+        <h3 id="dialogTitle">Dialog</h3>
+        <button class="icon-btn" id="closeDialogBtn">×</button>
+      </div>
+      <div id="dialogBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <audio id="audioEl" preload="auto" crossorigin="anonymous"></audio>
+  <script src="app.js"></script>
+</body>
+</html>
