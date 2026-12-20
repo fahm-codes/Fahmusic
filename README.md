@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/logo-coral-sunset-full.png" alt="Fahmusic" width="190">
+  <img src="frontend/logo-coral-sunset-transparent.png" alt="Fahmusic" width="280">
 </p>
 
 <h1 align="center">Fahmusic</h1>
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fahm-codes/Fahmusic/releases/latest/download/app-release.apk"><strong>Download latest APK</strong></a>
+  <a href="https://github.com/fahm-codes/Fahmusic/releases/latest/download/Fahmusic.apk"><strong>Download latest APK</strong></a>
   · <a href="https://github.com/fahm-codes/Fahmusic/releases">All releases</a>
   · <a href="#features">Features</a>
   · <a href="#installation">Installation</a>
@@ -42,7 +42,7 @@ Fahmusic is a free Android music player for Bengali music, radio, and personal l
 
 ## Installation
 
-1. Download the [latest Fahmusic APK](https://github.com/fahm-codes/Fahmusic/releases/latest/download/app-release.apk), or choose a version from [All releases](https://github.com/fahm-codes/Fahmusic/releases).
+1. Download the [latest Fahmusic APK](https://github.com/fahm-codes/Fahmusic/releases/latest/download/Fahmusic.apk), or choose a version from [All releases](https://github.com/fahm-codes/Fahmusic/releases).
 2. Open the downloaded APK on your Android device and follow Android's install prompts. Android may ask you to allow APK installation from the app you used to download it.
 
 ### Updating from v1.0.0
@@ -59,7 +59,7 @@ Fahmusic checks GitHub Releases when the app starts while online. If a newer ver
 
 Open `android-app/` in Android Studio and build the `app` target, or use the included Gradle build configuration with an installed Android SDK.
 
-GitHub Actions also builds a debug APK for pushes to `main`. Pushing a version tag such as `v1.2.0` runs the signed release build and attaches `app-release.apk` to a GitHub Release.
+GitHub Actions also builds a debug APK for pushes to `main`. Pushing a version tag such as `v1.2.0` runs the signed release build and attaches `Fahmusic.apk` to a GitHub Release.
 
 ## Publishing a release (maintainers)
 

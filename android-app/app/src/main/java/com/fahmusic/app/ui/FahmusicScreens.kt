@@ -8,6 +8,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.Canvas as AndroidCanvas
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -160,6 +161,38 @@ fun FahmusicRoot(vm: MainViewModel) {
     var showSleepDialog by remember { mutableStateOf(false) }
     var showImportPlaylistDialog by remember { mutableStateOf(false) }
     var importSubmitted by remember { mutableStateOf(false) }
+
+    val hasBackTarget = showSleepDialog ||
+        showImportPlaylistDialog ||
+        createDialogKind != null ||
+        playlistToRename != null ||
+        trackForPlaylist != null ||
+        state.showNowPlayingSheet ||
+        state.showCreateSheet ||
+        state.showProfileDrawer ||
+        state.overlayPage != OverlayPage.NONE ||
+        state.openPlaylistId != null ||
+        state.activeTab != AppTab.HOME ||
+        state.homeFilter != HomeFilter.ALL
+
+    BackHandler(enabled = hasBackTarget) {
+        when {
+            showSleepDialog -> showSleepDialog = false
+            showImportPlaylistDialog -> {
+                if (!state.isImportingPlaylist) showImportPlaylistDialog = false
+            }
+            createDialogKind != null -> createDialogKind = null
+            playlistToRename != null -> playlistToRename = null
+            trackForPlaylist != null -> trackForPlaylist = null
+            state.showNowPlayingSheet -> vm.showNowPlaying(false)
+            state.showCreateSheet -> vm.setCreateSheet(false)
+            state.showProfileDrawer -> vm.setProfileDrawer(false)
+            state.overlayPage != OverlayPage.NONE -> vm.openOverlay(OverlayPage.NONE)
+            state.openPlaylistId != null -> vm.openPlaylist(null)
+            state.activeTab != AppTab.HOME -> vm.setTab(AppTab.HOME)
+            state.homeFilter != HomeFilter.ALL -> vm.setHomeFilter(HomeFilter.ALL)
+        }
+    }
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect

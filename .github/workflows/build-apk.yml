@@ -66,15 +66,19 @@ jobs:
           fi
           gradle assembleRelease --no-daemon --stacktrace
 
+      - name: Rename signed APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: mv android-app/app/build/outputs/apk/release/app-release.apk android-app/app/build/outputs/apk/release/Fahmusic.apk
+
       - name: Upload signed release APK artifact
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: Fahmusic-${{ github.ref_name }}
-          path: android-app/app/build/outputs/apk/release/app-release.apk
+          path: android-app/app/build/outputs/apk/release/Fahmusic.apk
 
       - name: Attach signed APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android-app/app/build/outputs/apk/release/app-release.apk
+          files: android-app/app/build/outputs/apk/release/Fahmusic.apk
