@@ -1310,7 +1310,7 @@ private fun LibraryScreen(
                     modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                         .clip(CircleShape).background(Color.Black.copy(alpha = 0.72f)),
                 ) {
-                    Icon(PlaylistCoverIcon, contentDescription = "Change playlist cover", tint = Color.White)
+                    Icon(Icons.Rounded.PlaylistCoverIcon, contentDescription = "Change playlist cover", tint = Color.White)
                 }
             }
             Spacer(Modifier.height(14.dp))
