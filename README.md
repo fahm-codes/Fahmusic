@@ -2,8 +2,6 @@
   <img src="frontend/logo-coral-sunset-transparent.png" alt="Fahmusic" width="280">
 </p>
 
-<h1 align="center">Fahmusic</h1>
-
 <p align="center">
   A standalone Bengali music and live radio app for Android, built with Kotlin and Jetpack Compose.
 </p>
