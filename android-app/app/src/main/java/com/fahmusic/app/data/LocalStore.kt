@@ -9,11 +9,14 @@ class LocalStore(context: Context) {
     private val gson = Gson()
     private val dir = File(context.filesDir, "fahmusic_store").apply { mkdirs() }
     val offlineDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
+    val streamCacheDir = File(context.filesDir, "stream_cache").apply { mkdirs() }
 
     private val playlistsFile = File(dir, "playlists.json")
     private val likedFile = File(dir, "liked.json")
     private val recentFile = File(dir, "recent.json")
     private val offlineFile = File(dir, "offline.json")
+    private val cacheFile = File(dir, "stream_cache.json")
+    private val listeningStatsFile = File(dir, "listening_stats.json")
     private val messagesFile = File(dir, "messages.json")
     private val settingsFile = File(dir, "settings.json")
 
@@ -47,6 +50,42 @@ class LocalStore(context: Context) {
     fun saveOffline(items: List<Track>) = writeJson(offlineFile, items)
 
     @Synchronized
+    fun loadCachedTracks(): List<Track> =
+        readList(cacheFile, object : TypeToken<List<Track>>() {})
+            .filter { t -> !t.localPath.isNullOrBlank() && File(t.localPath).exists() }
+
+    @Synchronized
+    fun saveCachedTracks(items: List<Track>) = writeJson(cacheFile, items)
+
+    @Synchronized
+    fun cacheFileFor(trackId: String): File {
+        val safeId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return File(streamCacheDir, "$safeId.audio")
+    }
+
+    @Synchronized
+    fun removeCachedFile(track: Track) {
+        track.localPath?.let { path -> File(path).delete() }
+    }
+
+    @Synchronized
+    fun clearStreamCache() {
+        streamCacheDir.listFiles()?.forEach { file ->
+            if (file.isFile) file.delete()
+        }
+        saveCachedTracks(emptyList())
+    }
+
+    @Synchronized
+    fun loadListeningStats(): ListeningStats = runCatching {
+        if (!listeningStatsFile.exists()) return ListeningStats()
+        gson.fromJson(listeningStatsFile.readText(), ListeningStats::class.java) ?: ListeningStats()
+    }.getOrDefault(ListeningStats())
+
+    @Synchronized
+    fun saveListeningStats(stats: ListeningStats) = writeJson(listeningStatsFile, stats)
+
+    @Synchronized
     fun loadMessages(): List<AppMessage> {
         val loaded = readList(messagesFile, object : TypeToken<List<AppMessage>>() {})
         return loaded.ifEmpty {
@@ -60,8 +99,13 @@ class LocalStore(context: Context) {
     @Synchronized
     fun loadSettings(): AppSettings = runCatching {
         if (!settingsFile.exists()) return AppSettings()
-        val raw = gson.fromJson(settingsFile.readText(), AppSettings::class.java) ?: return AppSettings()
-        raw.copy(themeId = raw.resolvedTheme().name)
+        val json = com.google.gson.JsonParser.parseString(settingsFile.readText()).asJsonObject
+        val raw = gson.fromJson(json, AppSettings::class.java) ?: return AppSettings()
+        raw.copy(
+            themeId = raw.resolvedTheme().name,
+            keepRecentTracksOffline = if (json.has("keepRecentTracksOffline")) raw.keepRecentTracksOffline else true,
+            streamCacheLimitGb = raw.streamCacheLimitGb.takeIf { it in listOf(1, 2, 5, 10) } ?: 2,
+        )
     }.getOrDefault(AppSettings())
 
     @Synchronized

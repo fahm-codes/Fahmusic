@@ -12,6 +12,30 @@ import java.io.File
 
 object DownloadHelper {
 
+    suspend fun cacheTrack(
+        store: LocalStore,
+        resolved: ResolvedStream,
+    ): Track = withContext(Dispatchers.IO) {
+        val target = store.cacheFileFor(resolved.track.id)
+        val temp = File(target.parentFile, "${target.name}.part")
+        val req = Request.Builder()
+            .url(resolved.streamUrl)
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        try {
+            OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Cache request failed (${resp.code})")
+                val body = resp.body ?: error("Empty audio response")
+                temp.outputStream().use { out -> body.byteStream().copyTo(out) }
+            }
+            if (target.exists() && !target.delete()) error("Could not replace the old stream cache.")
+            if (!temp.renameTo(target)) error("Could not save stream cache.")
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+        resolved.track.copy(localPath = target.absolutePath, sizeBytes = target.length())
+    }
+
     suspend fun downloadTrack(
         context: Context,
         store: LocalStore,

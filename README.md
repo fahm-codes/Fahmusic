@@ -19,27 +19,40 @@
 
 ---
 
-## GitHub-এ আপলোড ও APK ডাউনলোড
+## v1.1.0 release ও পরের in-app updates
 
-এই রিপোতে `.github/workflows/build-apk.yml` আগে থেকেই সেট করা আছে। পিসিতে Android Studio ইনস্টল করতে হবে না—GitHub নিজেই APK বিল্ড করে দেবে:
+App version `1.1.0` (`versionCode 2`)। Branch push-এ তৈরি `app-debug.apk` শুধু পরীক্ষার জন্য; release install/update-এর জন্য স্থায়ী signing key দিয়ে তৈরি APK ব্যবহার করুন।
+
+### একবার release keystore তৈরি
+
+Windows PowerShell-এ চালান; command-টি keystore password চাইবে:
 
 ```powershell
-git init
-git add .
-git commit -m "Fahmusic standalone Android APK"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/fahmusic.git
-git push -u origin main
+keytool -genkeypair -v -keystore "$HOME\fahmusic-release.jks" -alias fahmusic -keyalg RSA -keysize 2048 -validity 10000
+$env:FAHMUSIC_KEYSTORE_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\fahmusic-release.jks"))
+Set-Clipboard -Value $env:FAHMUSIC_KEYSTORE_BASE64
 ```
 
-Push করার পর:
-1. GitHub রিপোর **Actions** ট্যাবে যান।
-2. **Build Standalone Android APK** রানটি শেষ হলে **Fahmusic-Standalone-APK** থেকে `app-debug.apk` ডাউনলোড করে ফোনে ইনস্টল করুন।
-3. **GitHub Release**-এ রাখতে চাইলে ট্যাগ পুশ করুন:
-   ```powershell
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
+GitHub repository → **Settings → Secrets and variables → Actions**-এ এই secrets যোগ করুন:
+
+- `FAHMUSIC_KEYSTORE_BASE64` — উপরের PowerShell variable-এর মান
+- `FAHMUSIC_KEYSTORE_PASSWORD` — keystore password
+- `FAHMUSIC_KEY_ALIAS` — `fahmusic`
+- `FAHMUSIC_KEY_PASSWORD` — key password
+
+Keystore-এর নিরাপদ backup রাখুন; `.jks`/`.keystore` ফাইল repository-তে commit করবেন না। এই একই key সব ভবিষ্যৎ release-এ লাগবে।
+প্রতিটি নতুন release-এ `android-app/app/build.gradle.kts`-এর `versionCode` বাড়ান এবং `versionName` আপডেট করুন; `applicationId` ও signing key অপরিবর্তিত রাখুন।
+
+### v1.1.0 release করা
+
+Secrets যোগ করার পর:
+
+```powershell
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+Actions release-signed APK তৈরি করে GitHub Release-এ attach করবে। v1.0.0-এর debug signing key পাওয়া না গেলে, v1.0.0 একবার uninstall করে v1.1.0 install করতে হবে; সেই v1.0.0-এ update checker নেই, তাই সেটি in-app notification পাবে না। v1.1.0 এবং পরের compatible installs startup-এ নতুন release check করে in-app prompt দেখাবে। Update-এর সময় uninstall না করে Android installer-এর **Update** prompt-টি ব্যবহার করুন—app data তখনই বজায় থাকবে।
 
 ---
 

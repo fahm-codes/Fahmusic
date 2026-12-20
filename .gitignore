@@ -12,6 +12,8 @@ android-app/app/build/
 android-app/local.properties
 *.apk
 *.aab
+*.jks
+*.keystore
 
 # Node
 node_modules/

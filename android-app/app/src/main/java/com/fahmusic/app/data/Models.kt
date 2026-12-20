@@ -4,12 +4,14 @@ data class Track(
     val id: String,
     val title: String,
     val artist: String,
+    val album: String = "",
     val durationSec: Long = 0L,
     val thumbnailUrl: String = "",
     val sourceUrl: String = "",
     val isLiveRadio: Boolean = false,
     val localPath: String? = null,
     val sizeBytes: Long = 0L,
+    val lastPlayedAtMs: Long = 0L,
 )
 
 enum class PlaylistKind(val label: String) {
@@ -25,6 +27,14 @@ data class Playlist(
     val kind: PlaylistKind = PlaylistKind.PLAYLIST,
     val inviteCode: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val coverUrl: String = "",
+)
+
+data class ImportedSpotifyPlaylist(
+    val id: String,
+    val name: String,
+    val coverUrl: String,
+    val tracks: List<Track>,
 )
 
 data class AppMessage(
@@ -45,6 +55,7 @@ data class HomeSection(
     val title: String,
     val query: String,
     val tracks: List<Track>,
+    val headerArtistImageUrl: String = "",
 )
 
 data class ResolvedStream(
@@ -77,10 +88,18 @@ data class AppSettings(
     val autoRadio: Boolean = true,
     val saveToPublicMusic: Boolean = true,
     val themeId: String = AppTheme.CORAL_SUNSET.name,
+    val keepRecentTracksOffline: Boolean = true,
+    val streamCacheLimitGb: Int = 2,
 ) {
     fun resolvedTheme(): AppTheme =
         AppTheme.entries.find { it.name == themeId } ?: AppTheme.CORAL_SUNSET
 }
+
+data class ListeningStats(
+    val totalListenedSeconds: Long = 0L,
+    val listenedSecondsByTrack: Map<String, Long> = emptyMap(),
+    val playCountsByTrack: Map<String, Int> = emptyMap(),
+)
 
 enum class AppTab(val label: String) {
     HOME("Home"),

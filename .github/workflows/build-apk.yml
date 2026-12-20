@@ -28,18 +28,53 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Standalone Fahmusic APK
+      - name: Build debug APK for testing
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         working-directory: android-app
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK artifact
+      - name: Upload debug APK artifact
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
-          name: Fahmusic-Standalone-APK
+          name: Fahmusic-Debug-Test
           path: android-app/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Attach APK to GitHub Release (on tag push)
+      - name: Decode stable release keystore
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          FAHMUSIC_KEYSTORE_BASE64: ${{ secrets.FAHMUSIC_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$FAHMUSIC_KEYSTORE_BASE64" ]; then
+            echo "Missing FAHMUSIC_KEYSTORE_BASE64 Actions secret." >&2
+            exit 1
+          fi
+          printf '%s' "$FAHMUSIC_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/fahmusic-release.jks"
+
+      - name: Build signed release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: android-app
+        env:
+          FAHMUSIC_KEYSTORE_PATH: ${{ runner.temp }}/fahmusic-release.jks
+          FAHMUSIC_KEYSTORE_PASSWORD: ${{ secrets.FAHMUSIC_KEYSTORE_PASSWORD }}
+          FAHMUSIC_KEY_ALIAS: ${{ secrets.FAHMUSIC_KEY_ALIAS }}
+          FAHMUSIC_KEY_PASSWORD: ${{ secrets.FAHMUSIC_KEY_PASSWORD }}
+        run: |
+          if [ -z "$FAHMUSIC_KEYSTORE_PASSWORD" ] || [ -z "$FAHMUSIC_KEY_ALIAS" ] || [ -z "$FAHMUSIC_KEY_PASSWORD" ]; then
+            echo "Missing one or more Fahmusic signing Actions secrets." >&2
+            exit 1
+          fi
+          gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Upload signed release APK artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fahmusic-${{ github.ref_name }}
+          path: android-app/app/build/outputs/apk/release/app-release.apk
+
+      - name: Attach signed APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android-app/app/build/outputs/apk/debug/app-debug.apk
+          files: android-app/app/build/outputs/apk/release/app-release.apk

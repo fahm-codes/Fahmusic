@@ -454,18 +454,32 @@ button { background: none; border: none; cursor: pointer; }
 
 /* Playlist Detail */
 .pl-header { text-align: center; padding: 8px 0 14px; }
+.pl-cover-wrap { position: relative; width: 180px; height: 180px; margin: 0 auto 12px; }
 .pl-cover {
-  width: 180px;
-  height: 180px;
+  width: 100%;
+  height: 100%;
   border-radius: 22px;
   object-fit: cover;
   background: rgba(255, 255, 255, 0.08);
-  margin: 0 auto 12px;
   display: block;
   border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.5);
 }
+.pl-cover-change {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(10, 8, 12, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
 .pl-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.pl-add-songs-btn { padding: 9px 13px; border-radius: 999px; background: var(--glass); color: #fff; font-weight: 700; }
 .green-play-fab {
   width: 52px;
   height: 52px;
@@ -678,6 +692,9 @@ button { background: none; border: none; cursor: pointer; }
 }
 .drawer-divider { height: 1px; background: rgba(255, 255, 255, 0.16); margin: 6px 0 10px; }
 .drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   text-align: left;
   padding: 12px 14px;
   font-size: 0.96rem;
@@ -685,6 +702,17 @@ button { background: none; border: none; cursor: pointer; }
   color: #fff;
   border-radius: 14px;
   transition: background 0.14s;
+}
+.drawer-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: rgba(255, 255, 255, 0.76);
 }
 .drawer-item:hover {
   background: rgba(255, 255, 255, 0.14);
@@ -965,6 +993,10 @@ input[type="range"]::-webkit-slider-thumb {
   display: flex;
   justify-content: space-between;
 }
+.playlist-search-item { align-items: center; gap: 10px; }
+.playlist-search-item img { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; }
+.playlist-search-item > span:first-of-type { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+.playlist-search-item small { color: var(--muted); }
 
 .loading-box, .empty-state { padding: 36px 16px; text-align: center; color: var(--muted); }
 .toast {

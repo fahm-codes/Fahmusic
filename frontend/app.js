@@ -47,6 +47,8 @@
     "হিন্দি ও আন্তর্জাতিক হিটস": "Trending now",
   };
 
+  const APP_VIEWS = new Set(["home", "search", "library", "downloads", "history", "playlist", "stats", "updates", "messages", "settings"]);
+
   const state = {
     view: "home",
     homeFilter: "all",
@@ -496,18 +498,39 @@
   // ---------- Playback ----------
   function revokeObjectUrl() { if (state.currentObjectUrl) { URL.revokeObjectURL(state.currentObjectUrl); state.currentObjectUrl = null; } }
   async function playFromList(list, idx) { state.queue = list.map((t) => ({ ...t })); state.queueIndex = idx; await playTrack(state.queue[idx]); }
+  async function resolveSpotifyTrack(track) {
+    if (!track.id.startsWith("spotify_")) return track;
+    const response = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(`${track.title} ${track.artist}`)}&limit=1`));
+    if (!response.ok) throw new Error("Could not resolve this Spotify track for playback.");
+    const result = await response.json();
+    const match = result.tracks?.[0];
+    if (!match) throw new Error("Could not find this Spotify track for playback.");
+    return {
+      ...match,
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration || match.duration,
+      thumbnail: track.thumbnail || match.thumbnail,
+    };
+  }
   async function playTrack(track) {
     if (!track) return;
     state.isLiveRadio = false; state.currentTrack = track; revokeObjectUrl();
     updatePlayerUI(); highlightPlayingRows(); renderQueue(); addRecent(track);
     try {
-      const offline = await getOfflineTrack(track.id);
+      const playableTrack = await resolveSpotifyTrack(track);
+      state.currentTrack = playableTrack;
+      updatePlayerUI();
+      const offline = await getOfflineTrack(playableTrack.id);
       if (offline && offline.blob) { state.currentObjectUrl = URL.createObjectURL(offline.blob); audio.src = state.currentObjectUrl; toast("Playing from Downloads"); }
-      else { audio.src = apiUrl(`/api/stream/${encodeURIComponent(track.id)}`); }
+      else { audio.src = apiUrl(`/api/stream/${encodeURIComponent(playableTrack.id)}`); }
       await audio.play(); updatePlayButtons();
-    } catch { toast("Could not play this track."); updatePlayButtons(); }
-    fetchLyrics(track);
-    if (state.settings.autoRadio && state.queue.length - state.queueIndex <= 2) fetchRadioQueue(track, false);
+      fetchLyrics(playableTrack);
+      if (state.settings.autoRadio && state.queue.length - state.queueIndex <= 2) fetchRadioQueue(playableTrack, false);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not play this track.");
+      updatePlayButtons();
+    }
   }
   async function playLiveStation(station) {
     state.isLiveRadio = true; revokeObjectUrl();
@@ -629,7 +652,7 @@
     const clean = name.trim();
     if (!clean) return null;
     const code = kind !== "playlist" ? `FAH-${Math.random().toString(36).slice(2, 7).toUpperCase()}` : "";
-    const pl = { id: `pl_${Date.now()}`, name: clean, kind, inviteCode: code, tracks: [...autoTracks] };
+    const pl = { id: `pl_${Date.now()}`, name: clean, kind, inviteCode: code, cover: "", tracks: [...autoTracks] };
     state.playlists.unshift(pl);
     saveJSON(STORAGE_KEYS.playlists, state.playlists);
     renderQuickGrid();
@@ -638,11 +661,12 @@
   }
   function addTrackToPlaylist(plId, track) {
     const pl = state.playlists.find((p) => p.id === plId);
-    if (!pl || !track || track.isRadio) return;
-    if (pl.tracks.some((t) => t.id === track.id)) { toast("Already in playlist"); return; }
+    if (!pl || !track || track.isRadio) return false;
+    if (pl.tracks.some((t) => t.id === track.id)) { toast("Already in playlist"); return false; }
     pl.tracks.push({ id: track.id, title: track.title, artist: track.artist, duration: track.duration || 0, thumbnail: track.thumbnail || "logo-mark.png" });
     saveJSON(STORAGE_KEYS.playlists, state.playlists);
     toast(`Added to “${pl.name}”`);
+    return true;
   }
   function openLibraryTab(tab) { state.libraryTab = tab; navigate("library"); renderLibrary(); }
   function renderLibrary() {
@@ -662,10 +686,10 @@
           const kindLabel = p.kind === "collab" ? "Collaborative" : p.kind === "blend" ? "Blend" : "Playlist";
           return `
           <div class="lib-row" data-open-pl="${esc(p.id)}">
-            <img class="lib-art" src="${esc(p.tracks[0]?.thumbnail || "logo-mark.png")}" alt="" />
+            <img class="lib-art" src="${esc(p.cover || p.tracks[0]?.thumbnail || "logo-mark.png")}" alt="" />
             <div class="track-info">
               <div class="track-title">${esc(p.name)}${p.kind && p.kind !== "playlist" ? `<span class="badge-pill">${kindLabel}</span>` : ""}</div>
-              <div class="muted small">${kindLabel} • ${p.tracks.length} songs</div>
+            <div class="muted small">${kindLabel} • ${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}</div>
             </div>
           </div>`;
         }).join("")}`;
@@ -698,16 +722,40 @@
         </div>
       </div>
       <div class="pl-header">
-        <img class="pl-cover" src="${esc(pl.tracks[0]?.thumbnail || "logo-mark.png")}" alt="" />
+        <div class="pl-cover-wrap">
+          <img class="pl-cover" src="${esc(pl.cover || pl.tracks[0]?.thumbnail || "logo-mark.png")}" alt="${esc(pl.name)} cover" />
+          <button class="pl-cover-change" id="plCoverBtn" type="button" aria-label="Change playlist cover" title="Change cover">✎</button>
+        </div>
         <h2>${esc(pl.name)}</h2>
-        <p class="muted small">${kindLabel} • ${pl.tracks.length} songs${pl.inviteCode ? ` • ${esc(pl.inviteCode)}` : ""}</p>
+        <p class="muted small">${kindLabel} • ${pl.tracks.length} ${pl.tracks.length === 1 ? "song" : "songs"}${pl.inviteCode ? ` • ${esc(pl.inviteCode)}` : ""}</p>
       </div>
       <div class="pl-bar">
         <button class="icon-btn ${state.shuffle ? "active" : ""}" id="plShuffleBtn" style="font-size:1.4rem">⇄</button>
+        <button class="pl-add-songs-btn" id="plAddSongsBtn" type="button">＋ Add songs</button>
         <button class="green-play-fab" id="plPlayBtn">▶</button>
       </div>
       <div id="plTracks"></div>`;
-    $("plBackBtn").onclick = () => openLibraryTab("playlists");
+    $("plBackBtn").onclick = () => {
+      if (history.length > 1) history.back();
+      else openLibraryTab("playlists");
+    };
+    $("plCoverBtn").onclick = () => $("playlistCoverPicker").click();
+    $("playlistCoverPicker").onchange = async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        pl.cover = await resizePlaylistCover(file);
+        saveJSON(STORAGE_KEYS.playlists, state.playlists);
+        renderQuickGrid();
+        openPlaylist(pl.id);
+        toast("Playlist cover updated");
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Could not update playlist cover.");
+      } finally {
+        event.target.value = "";
+      }
+    };
+    $("plAddSongsBtn").onclick = () => openPlaylistSongSearch(pl);
     $("plCopyCodeBtn")?.addEventListener("click", () => {
       navigator.clipboard?.writeText(pl.inviteCode).catch(() => {});
       toast(`Copied invite code: ${pl.inviteCode}`);
@@ -719,6 +767,112 @@
     });
     $("plDeleteBtn").onclick = () => { state.playlists = state.playlists.filter((p) => p.id !== pl.id); saveJSON(STORAGE_KEYS.playlists, state.playlists); renderQuickGrid(); openLibraryTab("playlists"); toast("Playlist deleted"); };
     renderTrackList($("plTracks"), pl.tracks, { showDownload: true, showAdd: false, onRemove: (_, i) => { pl.tracks.splice(i, 1); saveJSON(STORAGE_KEYS.playlists, state.playlists); openPlaylist(pl.id); } });
+  }
+
+  function resizePlaylistCover(file) {
+    return new Promise((resolve, reject) => {
+      if (!file.type.startsWith("image/")) {
+        reject(new Error("Choose an image file for the playlist cover."));
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        reject(new Error("Choose an image smaller than 10 MB."));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read the selected image."));
+      reader.onload = () => {
+        const image = new Image();
+        image.onerror = () => reject(new Error("The selected image could not be opened."));
+        image.onload = () => {
+          const scale = Math.min(1, 512 / image.width, 512 / image.height);
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          const context = canvas.getContext("2d");
+          if (!context) {
+            reject(new Error("Could not process the selected image."));
+            return;
+          }
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob((blob) => {
+            if (!blob) {
+              reject(new Error("Could not compress the selected image."));
+              return;
+            }
+            const coverReader = new FileReader();
+            coverReader.onerror = () => reject(new Error("Could not save the selected image."));
+            coverReader.onload = () => resolve(coverReader.result);
+            coverReader.readAsDataURL(blob);
+          }, "image/jpeg", 0.82);
+        };
+        image.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openPlaylistSongSearch(playlist) {
+    openDialog(`Add songs to ${playlist.name}`, `
+      <input class="dialog-input" id="playlistSongQuery" type="search" placeholder="Search songs or artists" autocomplete="off" style="width:100%" />
+      <p class="muted small" id="playlistSongSearchStatus" role="status" style="margin-top:8px">Start typing to see song suggestions.</p>
+      <div class="dialog-list" id="playlistSongResults"></div>
+    `, () => {
+      const input = $("playlistSongQuery");
+      const status = $("playlistSongSearchStatus");
+      const results = $("playlistSongResults");
+      let debounceId;
+      let requestId = 0;
+      input.focus();
+      const search = async (query, currentRequestId) => {
+        if (query.length < 2) {
+          return;
+        }
+        try {
+          const response = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(query)}&limit=12`));
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload.detail || "Search failed.");
+          if (currentRequestId !== requestId) return;
+          const tracks = payload.tracks || [];
+          if (!tracks.length) {
+            status.textContent = "No songs found.";
+            return;
+          }
+          status.textContent = "Choose a song to add it.";
+          results.innerHTML = tracks.map((track, index) => `
+            <button class="dialog-item playlist-search-item" type="button" data-song-index="${index}">
+              <img src="${esc(track.thumbnail || "logo-mark.png")}" alt="" />
+              <span><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
+              <span aria-hidden="true">＋</span>
+            </button>
+          `).join("");
+          results.querySelectorAll("[data-song-index]").forEach((button) => {
+            button.onclick = () => {
+              const track = tracks[Number(button.dataset.songIndex)];
+              if (addTrackToPlaylist(playlist.id, track)) {
+                closeDialog();
+                openPlaylist(playlist.id);
+              }
+            };
+          });
+        } catch (error) {
+          if (currentRequestId !== requestId) return;
+          status.textContent = error instanceof Error ? error.message : "Search failed.";
+        }
+      };
+      input.oninput = () => {
+        clearTimeout(debounceId);
+        const query = input.value.trim();
+        const currentRequestId = ++requestId;
+        results.innerHTML = "";
+        if (query.length < 2) {
+          status.textContent = query ? "Type at least 2 characters." : "Start typing to see song suggestions.";
+          return;
+        }
+        status.textContent = "Searching…";
+        debounceId = setTimeout(() => search(query, currentRequestId), 300);
+      };
+    });
   }
 
   // ---------- Dialogs & Sheets ----------
@@ -733,11 +887,57 @@
         const seed = autoAdd ? [autoAdd] : (kind === "blend" ? [...state.liked.slice(0, 5), ...state.recent.slice(0, 5)].filter((t, i, arr) => arr.findIndex((x) => x.id === t.id) === i) : []);
         const pl = createPlaylist(inp.value, kind, seed);
         closeDialog();
-        if (pl && kind !== "playlist") openPlaylist(pl.id);
+        if (pl) openPlaylist(pl.id);
         else if (state.view === "library") renderLibrary();
       };
       $("newPlBtn").onclick = sub;
       inp.onkeydown = (e) => { if (e.key === "Enter") sub(); };
+    });
+  }
+  function openSpotifyImportDialog() {
+    openDialog("Import Playlist", `
+      <p class="muted small" style="margin-bottom:12px">Paste a public Spotify playlist link to add it to Your Library.</p>
+      <input class="dialog-input" id="spotifyPlaylistUrl" type="url" placeholder="https://open.spotify.com/playlist/…" style="width:100%" />
+      <p class="muted small" id="spotifyImportStatus" role="status" style="margin-top:8px"></p>
+      <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="spotifyImportBtn">Import Playlist</button></div>
+    `, () => {
+      const input = $("spotifyPlaylistUrl");
+      const button = $("spotifyImportBtn");
+      const status = $("spotifyImportStatus");
+      input.focus();
+      const submit = async () => {
+        const url = input.value.trim();
+        if (!/^https:\/\/open\.spotify\.com\/playlist\/[A-Za-z0-9]+(?:[/?#].*)?$/i.test(url)) {
+          status.textContent = "Paste a valid public Spotify playlist URL.";
+          return;
+        }
+        button.disabled = true;
+        status.textContent = "Importing playlist…";
+        try {
+          const response = await fetch(apiUrl(`/api/spotify/playlist?url=${encodeURIComponent(url)}`));
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || "Could not import this Spotify playlist.");
+          const playlist = {
+            id: `spotify_${result.id}_${Date.now()}`,
+            name: result.name,
+            kind: "playlist",
+            inviteCode: "",
+            cover: result.cover,
+            tracks: result.tracks,
+          };
+          state.playlists.unshift(playlist);
+          saveJSON(STORAGE_KEYS.playlists, state.playlists);
+          renderQuickGrid();
+          if (state.view === "library") renderLibrary();
+          closeDialog();
+          toast(`Added ${playlist.name} with ${playlist.tracks.length} ${playlist.tracks.length === 1 ? "song" : "songs"} to Your Library`);
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Could not import this Spotify playlist.";
+          button.disabled = false;
+        }
+      };
+      button.onclick = submit;
+      input.onkeydown = (event) => { if (event.key === "Enter") submit(); };
     });
   }
   function openAddToPlaylistDialog(track) {
@@ -773,7 +973,9 @@
       onRemove: async (t) => { await deleteOfflineTrack(t.id); await refreshOfflineMeta(); renderDownloads(); toast("Removed from Downloads"); },
     });
   }
-  function navigate(view) {
+  function navigate(view, { pushHistory = true } = {}) {
+    if (!APP_VIEWS.has(view)) return;
+    if (pushHistory && view !== state.view) history.pushState({ fahmusicView: view }, "", location.href);
     state.view = view;
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     $(`view-${view}`)?.classList.add("active");
@@ -848,7 +1050,11 @@
     $("btnNewPlaylistLib").onclick = () => { $("createSheet").hidden = false; };
     $("createSheet").onclick = (e) => { if (e.target === $("createSheet")) $("createSheet").hidden = true; };
     document.querySelectorAll("[data-create-type]").forEach((btn) => {
-      btn.onclick = () => { $("createSheet").hidden = true; openCreateDialog(btn.dataset.createType); };
+      btn.onclick = () => {
+        $("createSheet").hidden = true;
+        if (btn.dataset.createType === "import") openSpotifyImportDialog();
+        else openCreateDialog(btn.dataset.createType);
+      };
     });
 
     $("btnClearDownloadsTop").onclick = async () => {
@@ -917,6 +1123,11 @@
   }
 
   async function init() {
+    history.replaceState({ fahmusicView: state.view }, "", location.href);
+    window.addEventListener("popstate", (event) => {
+      const view = APP_VIEWS.has(event.state?.fahmusicView) ? event.state.fahmusicView : "home";
+      navigate(view, { pushHistory: false });
+    });
     applyTheme(state.settings.theme || "coral-sunset");
     renderBrowseGrid(); updateControlStates(); bindEvents();
     await refreshOfflineMeta(); checkHealth(); loadHome();

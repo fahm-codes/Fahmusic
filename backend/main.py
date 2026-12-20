@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import mimetypes
 import re
 import time
@@ -21,6 +22,14 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+SPOTIFY_PLAYLIST_URL_RE = re.compile(
+    r"^https://open\.spotify\.com/playlist/([A-Za-z0-9]+)(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+SPOTIFY_TRACK_ROW_RE = re.compile(
+    r'<li\b[^>]*data-testid="tracklist-row-\d+"[^>]*>(.*?)</li>',
+    re.IGNORECASE | re.DOTALL,
+)
 CLEAN_TITLE_RE = re.compile(
     r"\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric(?:s)?(?:\s*video)?|hd|4k|mv|full\s*video|audio)[\)\]]",
     re.IGNORECASE,
@@ -85,6 +94,11 @@ def _validate_video_id(video_id: str) -> str:
     if not VIDEO_ID_RE.match(video_id):
         raise HTTPException(status_code=400, detail="অবৈধ ভিডিও আইডি।")
     return video_id
+
+
+def _decode_spotify_text(raw: str) -> str:
+    text = re.sub(r"<[^>]*>", "", raw)
+    return html.unescape(re.sub(r"\s+", " ", text)).replace("\xa0", " ").strip()
 
 
 def _thumbnail_for(video_id: str, entry: dict[str, Any] | None = None) -> str:
@@ -254,6 +268,100 @@ async def health() -> dict[str, Any]:
         "ok": True,
         "app": "Fahmusic",
         "yt_dlp": yt_dlp.version.__version__,
+    }
+
+
+@app.get("/api/spotify/playlist")
+async def spotify_playlist(
+    url: str = Query(..., min_length=1, max_length=500),
+) -> dict[str, Any]:
+    match = SPOTIFY_PLAYLIST_URL_RE.fullmatch(url.strip())
+    if not match:
+        raise HTTPException(
+            status_code=400,
+            detail="Paste a public Spotify playlist URL.",
+        )
+
+    playlist_id = match.group(1)
+    canonical_url = f"https://open.spotify.com/playlist/{playlist_id}"
+    headers = {
+        "User-Agent": "Fahmusic/1.0",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            metadata_response = await client.get(
+                "https://open.spotify.com/oembed",
+                params={"url": canonical_url},
+                headers=headers,
+            )
+            metadata_response.raise_for_status()
+            metadata = metadata_response.json()
+
+            embed_response = await client.get(
+                f"https://open.spotify.com/embed/playlist/{playlist_id}",
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                        "Chrome/131.0 Mobile Safari/537.36"
+                    ),
+                },
+            )
+            embed_response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Spotify could not load this public playlist.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Spotify returned invalid playlist metadata.",
+        ) from exc
+
+    tracks = []
+    for index, row_match in enumerate(SPOTIFY_TRACK_ROW_RE.finditer(embed_response.text)):
+        row = row_match.group(1)
+        title_match = re.search(r"<h3\b[^>]*>(.*?)</h3>", row, re.IGNORECASE | re.DOTALL)
+        artist_match = re.search(r"<h4\b[^>]*>(.*?)</h4>", row, re.IGNORECASE | re.DOTALL)
+        duration_match = re.search(
+            r'data-testid="duration-cell"[^>]*>(.*?)</div>',
+            row,
+            re.IGNORECASE | re.DOTALL,
+        )
+        title = _decode_spotify_text(title_match.group(1)) if title_match else ""
+        artist = _decode_spotify_text(artist_match.group(1)) if artist_match else ""
+        if not title or not artist:
+            continue
+        duration_text = _decode_spotify_text(duration_match.group(1)) if duration_match else ""
+        duration_parts = [int(part) for part in duration_text.split(":") if part.isdigit()]
+        duration = (
+            duration_parts[0] * 60 + duration_parts[1]
+            if len(duration_parts) == 2
+            else duration_parts[0] * 3600 + duration_parts[1] * 60 + duration_parts[2]
+            if len(duration_parts) == 3
+            else 0
+        )
+        tracks.append({
+            "id": f"spotify_{playlist_id}_{index}",
+            "title": title,
+            "artist": artist,
+            "duration": duration,
+            "thumbnail": str(metadata.get("thumbnail_url") or ""),
+        })
+        if len(tracks) >= 200:
+            break
+
+    name = str(metadata.get("title") or "").strip()
+    if not name or not tracks:
+        raise HTTPException(
+            status_code=502,
+            detail="Spotify returned no public track listing for this playlist.",
+        )
+    return {
+        "id": playlist_id,
+        "name": name,
+        "cover": str(metadata.get("thumbnail_url") or ""),
+        "tracks": tracks,
     }
 
 

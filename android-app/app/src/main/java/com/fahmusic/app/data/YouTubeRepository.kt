@@ -1,5 +1,6 @@
 package com.fahmusic.app.data
 
+import android.text.Html
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -26,6 +27,11 @@ class YouTubeRepository {
         RegexOption.IGNORE_CASE,
     )
     private val lrcLineRegex = Regex("""\[(\d+):(\d+(?:\.\d+)?)\](.*)""")
+    private val spotifyPlaylistUrlRegex = Regex("""^https://open\.spotify\.com/playlist/([A-Za-z0-9]+)(?:[/?#].*)?$""")
+    private val spotifyTrackRowRegex = Regex("""<li\b[^>]*data-testid="tracklist-row-\d+"[^>]*>(.*?)</li>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val spotifyTitleRegex = Regex("""<h3\b[^>]*>(.*?)</h3>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val spotifyArtistRegex = Regex("""<h4\b[^>]*>(.*?)</h4>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val spotifyDurationRegex = Regex("""data-testid="duration-cell"[^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
     val radioStations = listOf(
         RadioStation("radio-bd-betar", "Bangladesh Betar", "Live Radio • Dhaka", "https://stream.zeno.fm/49e4y2f3h48uv", 0xFFFF6B6BL),
@@ -46,17 +52,32 @@ class YouTubeRepository {
     )
 
     private val homeQueries = listOf(
-        "Made For You" to "bangla hit songs audio",
+        "Your top mixes" to "bangla hit songs audio",
         "Jump back in" to "bangla band classic songs",
-        "Trending now" to "top viral songs audio",
-        "Peaceful & Acoustic" to "rabindra sangeet acoustic",
+        "New releases for you" to "latest new bangla songs",
+        "Recommended for today" to "popular bangla songs audio",
     )
 
-    suspend fun loadHomeSections(): List<HomeSection> = coroutineScope {
-        homeQueries.map { (label, query) ->
+    suspend fun loadHomeSections(favoriteArtist: Track? = null): List<HomeSection> = coroutineScope {
+        val artistQueries = favoriteArtist?.takeIf { it.artist.isNotBlank() }?.let { track ->
+            listOf(
+                "More like ${track.artist}" to "${track.artist} similar songs",
+                "For fans of ${track.artist}" to "artists like ${track.artist} songs",
+            )
+        }.orEmpty()
+        (homeQueries + artistQueries).map { (label, query) ->
             async(Dispatchers.IO) {
                 val tracks = runCatching { searchTracks(query, 10) }.getOrDefault(emptyList())
-                HomeSection(title = label, query = query, tracks = tracks)
+                HomeSection(
+                    title = label,
+                    query = query,
+                    tracks = tracks,
+                    headerArtistImageUrl = if (label.startsWith("More like ") || label.startsWith("For fans of ")) {
+                        favoriteArtist?.thumbnailUrl.orEmpty()
+                    } else {
+                        ""
+                    },
+                )
             }
         }.awaitAll().filter { it.tracks.isNotEmpty() }
     }
@@ -84,7 +105,14 @@ class YouTubeRepository {
                 streamCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { return@withContext it }
             }
 
-            val url = track.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${track.id}" }
+            val isSpotifyImported = track.id.startsWith("spotify_") && track.sourceUrl.isBlank()
+            val sourceTrack = if (isSpotifyImported) {
+                searchTracks("${track.title} ${track.artist} audio", 1).firstOrNull()
+                    ?: error("No playable match found for “${track.title}”.")
+            } else {
+                track
+            }
+            val url = sourceTrack.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${sourceTrack.id}" }
             val info = StreamInfo.getInfo(ServiceList.YouTube, url)
             val bestAudio = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
@@ -103,10 +131,12 @@ class YouTubeRepository {
 
             val ext = bestAudio.format?.suffix?.lowercase()?.takeIf { it.isNotBlank() } ?: "m4a"
             val mime = bestAudio.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
-            val thumb = info.thumbnails.lastOrNull()?.url ?: track.thumbnailUrl.ifBlank { fallbackThumb(track.id) }
+            val thumb = track.thumbnailUrl.ifBlank {
+                info.thumbnails.lastOrNull()?.url ?: fallbackThumb(track.id)
+            }
             val enrichedTrack = track.copy(
-                title = info.name.ifBlank { track.title },
-                artist = cleanArtist(info.uploaderName.ifBlank { track.artist }),
+                title = if (isSpotifyImported) track.title else info.name.ifBlank { track.title },
+                artist = if (isSpotifyImported) track.artist else cleanArtist(info.uploaderName.ifBlank { track.artist }),
                 durationSec = if (info.duration > 0) info.duration else track.durationSec,
                 thumbnailUrl = thumb,
                 sourceUrl = url,
@@ -120,6 +150,71 @@ class YouTubeRepository {
                 expiresAtMs = now + streamTtlMs,
             ).also { streamCache[track.id] = it }
         }
+
+    suspend fun importSpotifyPlaylist(link: String): ImportedSpotifyPlaylist =
+        withContext(Dispatchers.IO) {
+            val playlistId = spotifyPlaylistUrlRegex.matchEntire(link.trim())?.groupValues?.getOrNull(1)
+                ?: error("Paste a public Spotify playlist URL.")
+            val canonicalUrl = "https://open.spotify.com/playlist/$playlistId"
+            val metadataUrl = "https://open.spotify.com/oembed".toHttpUrl().newBuilder()
+                .addQueryParameter("url", canonicalUrl)
+                .build()
+            val metadataRequest = Request.Builder()
+                .url(metadataUrl)
+                .header("User-Agent", "Fahmusic-Android/1.0")
+                .build()
+            val metadata = OkHttpDownloader.httpClient.newCall(metadataRequest).execute().use { response ->
+                if (!response.isSuccessful) error("Spotify could not load this playlist (${response.code}).")
+                JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+            }
+            val name = metadata.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            val coverUrl = metadata.get("thumbnail_url")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            if (name.isBlank()) error("Spotify did not return playlist details.")
+
+            val embedRequest = Request.Builder()
+                .url("https://open.spotify.com/embed/playlist/$playlistId")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+                .build()
+            val html = OkHttpDownloader.httpClient.newCall(embedRequest).execute().use { response ->
+                if (!response.isSuccessful) error("Could not read the public Spotify playlist (${response.code}).")
+                response.body?.string().orEmpty()
+            }
+            val tracks = spotifyTrackRowRegex.findAll(html)
+                .mapIndexedNotNull { index, match ->
+                    val row = match.groupValues[1]
+                    val title = spotifyTitleRegex.find(row)?.groupValues?.getOrNull(1)?.let(::decodeSpotifyText).orEmpty()
+                    val artist = spotifyArtistRegex.find(row)?.groupValues?.getOrNull(1)?.let(::decodeSpotifyText).orEmpty()
+                    val duration = spotifyDurationRegex.find(row)?.groupValues?.getOrNull(1)?.let(::decodeSpotifyText).orEmpty()
+                    if (title.isBlank() || artist.isBlank()) return@mapIndexedNotNull null
+                    Track(
+                        id = "spotify_${playlistId}_$index",
+                        title = title,
+                        artist = artist,
+                        album = "",
+                        durationSec = parseDuration(duration),
+                        thumbnailUrl = coverUrl,
+                    )
+                }
+                .take(200)
+                .toList()
+            if (tracks.isEmpty()) error("Spotify returned no public track listing for this playlist.")
+            ImportedSpotifyPlaylist(playlistId, name, coverUrl, tracks)
+        }
+
+    private fun decodeSpotifyText(raw: String): String =
+        Html.fromHtml(raw.replace(Regex("<[^>]+>"), ""), Html.FROM_HTML_MODE_LEGACY)
+            .toString()
+            .replace('\u00a0', ' ')
+            .trim()
+
+    private fun parseDuration(raw: String): Long {
+        val parts = raw.split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60L + parts[1]
+            3 -> parts[0] * 3600L + parts[1] * 60L + parts[2]
+            else -> 0L
+        }
+    }
 
     suspend fun getRadioTracks(seed: Track, limit: Int = 15): List<Track> =
         withContext(Dispatchers.IO) {

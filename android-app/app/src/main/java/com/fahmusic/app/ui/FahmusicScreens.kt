@@ -1,6 +1,14 @@
 package com.fahmusic.app.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.Canvas as AndroidCanvas
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,14 +16,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -54,7 +66,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Message
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
@@ -62,9 +77,10 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,12 +108,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +126,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.fahmusic.app.R
 import com.fahmusic.app.data.AppTab
@@ -119,10 +141,16 @@ import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
 import com.fahmusic.app.data.SheetTab
 import com.fahmusic.app.data.Track
+import java.io.File
+import java.io.FileOutputStream
 
 @Composable
 fun FahmusicRoot(vm: MainViewModel) {
     val state by vm.state.collectAsState()
+    val drawerOffset by animateFloatAsState(
+        targetValue = if (state.showProfileDrawer) 0.82f else 0f,
+        label = "profile drawer push",
+    )
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -130,11 +158,26 @@ fun FahmusicRoot(vm: MainViewModel) {
     var trackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showImportPlaylistDialog by remember { mutableStateOf(false) }
+    var importSubmitted by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         vm.clearMessage()
+    }
+
+    LaunchedEffect(state.updateCheckError) {
+        val error = state.updateCheckError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(error)
+        vm.clearUpdateCheckError()
+    }
+
+    LaunchedEffect(state.isImportingPlaylist, importSubmitted) {
+        if (importSubmitted && !state.isImportingPlaylist) {
+            showImportPlaylistDialog = false
+            importSubmitted = false
+        }
     }
 
     Box(
@@ -170,6 +213,7 @@ fun FahmusicRoot(vm: MainViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { translationX = size.width * drawerOffset }
                 .statusBarsPadding(),
         ) {
             Box(modifier = Modifier.weight(1f)) {
@@ -201,6 +245,9 @@ fun FahmusicRoot(vm: MainViewModel) {
                         onSelectTheme = { theme -> vm.updateSettings { it.copy(themeId = theme.name) } },
                         onToggleAutoRadio = { checked -> vm.updateSettings { it.copy(autoRadio = checked) } },
                         onTogglePublicMusic = { checked -> vm.updateSettings { it.copy(saveToPublicMusic = checked) } },
+                        onToggleKeepRecentOffline = { checked -> vm.updateSettings { it.copy(keepRecentTracksOffline = checked) } },
+                        onSetCacheLimit = { vm.setStreamCacheLimit(it) },
+                        onClearCache = { vm.clearStreamCache() },
                         onClearHistory = { vm.clearHistory() },
                         onClearOffline = { vm.clearAllOffline() },
                         onOpenSleep = { showSleepDialog = true },
@@ -332,6 +379,10 @@ fun FahmusicRoot(vm: MainViewModel) {
         if (state.showCreateSheet) {
             CreateSheetOverlay(
                 onDismiss = { vm.setCreateSheet(false) },
+                onImportPlaylist = {
+                    vm.setCreateSheet(false)
+                    showImportPlaylistDialog = true
+                },
                 onPick = { kind ->
                     vm.setCreateSheet(false)
                     createDialogKind = kind
@@ -358,6 +409,49 @@ fun FahmusicRoot(vm: MainViewModel) {
                 onPlayFromQueue = { idx -> vm.playFromList(state.queue, idx) },
             )
         }
+    }
+
+    if (showImportPlaylistDialog) {
+        ImportPlaylistDialog(
+            importing = state.isImportingPlaylist,
+            onDismiss = { if (!state.isImportingPlaylist) showImportPlaylistDialog = false },
+            onImport = {
+                importSubmitted = true
+                vm.importSpotifyPlaylist(it)
+            },
+        )
+    }
+
+    state.availableUpdate?.let { update ->
+        FrostedDialog(
+            title = "Fahmusic ${update.versionName} is available",
+            onDismiss = { vm.dismissAvailableUpdate() },
+            content = {
+                Text(
+                    "Download the latest release. Install it over the existing app to keep your playlists and downloads.",
+                    color = SpotifyColors.Muted,
+                )
+            },
+            actions = {
+                TextButton(onClick = { vm.dismissAvailableUpdate() }) {
+                    Text("Later", color = SpotifyColors.Muted)
+                }
+                TextButton(onClick = {
+                    vm.dismissAvailableUpdate()
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(update.apkUrl),
+                    )
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        vm.showMessage("Could not open the APK download link.")
+                    }
+                }) {
+                    Text("Download update", color = SpotifyColors.Green)
+                }
+            },
+        )
     }
 
     createDialogKind?.let { kind ->
@@ -506,7 +600,7 @@ private fun HomeScreen(
                             track = track,
                             playing = state.currentTrack?.id == track.id,
                             liked = state.liked.any { it.id == track.id },
-                            offline = state.offline.any { it.id == track.id },
+                            offline = state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id },
                             downloading = state.downloadingIds.contains(track.id),
                             onPlay = { onPlayList(state.audiobooks, idx) },
                             onLike = { onLike(track) },
@@ -518,13 +612,7 @@ private fun HomeScreen(
             }
             HomeFilter.WRAPPED -> {
                 item {
-                    WrappedContent(
-                        state = state,
-                        onPlayList = onPlayList,
-                        onLike = onLike,
-                        onDownload = onDownload,
-                        onAddToPlaylist = onAddToPlaylist,
-                    )
+                    WrappedContent(state = state)
                 }
             }
             else -> {
@@ -538,6 +626,12 @@ private fun HomeScreen(
                     state.playlists.take(2).forEach { pl ->
                         tiles.add(Triple(pl.name, Brush.linearGradient(listOf(Color(0xFF282828), Color(0xFF404040)))) { onOpenPlaylist(pl) })
                     }
+                    stations.take((8 - tiles.size).coerceAtLeast(0)).forEach { station ->
+                        tiles.add(Triple(station.title, Brush.linearGradient(listOf(Color(station.colorHex), Color(0xFF11111A)))) { onPlayRadio(station) })
+                    }
+                    state.recent.take((8 - tiles.size).coerceAtLeast(0)).forEachIndexed { index, track ->
+                        tiles.add(Triple(track.title, SpotifyColors.current.tile3) { onPlayList(state.recent, index) })
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tiles.chunked(2).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -548,7 +642,37 @@ private fun HomeScreen(
                     }
                 }
 
-                if (state.homeFilter == HomeFilter.ALL || state.homeFilter == HomeFilter.RADIO) {
+                val localIds = (state.offline + state.cached).map { it.id }.toSet()
+                val recentTracks = if (state.isOnline) state.recent else state.recent.filter { it.id in localIds }
+                if (recentTracks.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Recents", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
+                                TextButton(onClick = onOpenHistory) { Text("Show all", color = SpotifyColors.Green) }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                itemsIndexed(recentTracks.take(10)) { index, track ->
+                                    SpotifySquareCard(track) { onPlayList(recentTracks, index) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val favoriteArtists = state.liked.distinctBy { it.artist }.take(12)
+                if (favoriteArtists.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Your favorite artists", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(favoriteArtists) { track -> FavoriteArtistAvatar(track) }
+                            }
+                        }
+                    }
+                }
+
+                if (state.isOnline && (state.homeFilter == HomeFilter.ALL || state.homeFilter == HomeFilter.RADIO)) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Live Radio", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -559,7 +683,33 @@ private fun HomeScreen(
                     }
                 }
 
-                if (state.homeFilter == HomeFilter.ALL || state.homeFilter == HomeFilter.MUSIC) {
+                if (!state.isOnline) {
+                    val localTracks = (state.offline + state.cached).distinctBy { it.id }
+                    item {
+                        Text(
+                            if (localTracks.isEmpty()) "No tracks saved for offline listening yet." else "Available offline",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                    if (localTracks.isNotEmpty()) {
+                        itemsIndexed(localTracks, key = { _, track -> track.id }) { index, track ->
+                            SpotifyTrackRow(
+                                track = track,
+                                playing = state.currentTrack?.id == track.id,
+                                liked = state.liked.any { it.id == track.id },
+                                offline = true,
+                                downloading = false,
+                                onPlay = { onPlayList(localTracks, index) },
+                                onLike = { onLike(track) },
+                                onAdd = { onAddToPlaylist(track) },
+                            )
+                        }
+                    }
+                }
+
+                if (state.isOnline && (state.homeFilter == HomeFilter.ALL || state.homeFilter == HomeFilter.MUSIC)) {
                     when {
                         state.homeLoading -> item {
                             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
@@ -575,12 +725,43 @@ private fun HomeScreen(
                                 }
                             }
                         }
-                        else -> items(state.homeSections) { section ->
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(section.title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    itemsIndexed(section.tracks) { idx, track ->
-                                        SpotifySquareCard(track) { onPlayList(section.tracks, idx) }
+                        else -> {
+                            state.homeSections.forEach { section ->
+                                item {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                            if (section.headerArtistImageUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = section.headerArtistImageUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(30.dp).clip(CircleShape),
+                                                )
+                                            }
+                                            Text(section.title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            itemsIndexed(section.tracks) { idx, track ->
+                                                SpotifySquareCard(
+                                                    track,
+                                                    typeLabel = if (section.title.equals("Jump back in", ignoreCase = true)) "Single" else null,
+                                                ) { onPlayList(section.tracks, idx) }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (
+                                    (section.title.contains("made", ignoreCase = true) ||
+                                        section.title.contains("top mixes", ignoreCase = true) ||
+                                        section.title.startsWith("For fans of", ignoreCase = true)) &&
+                                    section.tracks.isNotEmpty()
+                                ) {
+                                    item {
+                                    FeaturedMixCard(
+                                        tracks = section.tracks,
+                                        onPreview = { onPlayList(section.tracks, 0) },
+                                        onAdd = { onAddToPlaylist(section.tracks.first()) },
+                                    )
                                     }
                                 }
                             }
@@ -595,53 +776,111 @@ private fun HomeScreen(
 @Composable
 private fun WrappedContent(
     state: UiState,
-    onPlayList: (List<Track>, Int) -> Unit,
-    onLike: (Track) -> Unit,
-    onDownload: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
 ) {
-    val totalMin = state.recent.sumOf { if (it.durationSec > 0) it.durationSec else 180L } / 60L
-    val topArtists = state.recent.groupingBy { it.artist }.eachCount().entries.sortedByDescending { it.value }.take(5)
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(
+    val context = LocalContext.current
+    var page by remember { mutableStateOf(0) }
+    val totalMinutes = state.listeningStats.totalListenedSeconds / 60L
+    val artists = wrappedTopArtists(state)
+    val songs = wrappedTopSongs(state)
+    val playedCount = state.listeningStats.playCountsByTrack.values.sum()
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .aspectRatio(9f / 16f)
+                .clip(RoundedCornerShape(26.dp))
                 .background(SpotifyColors.BrandBrush)
-                .padding(20.dp),
+                .pointerInput(page) {
+                    detectHorizontalDragGestures { _, dragAmount ->
+                        if (dragAmount > 40f) page = (page - 1).coerceAtLeast(0)
+                        if (dragAmount < -40f) page = (page + 1).coerceAtMost(4)
+                    }
+                },
         ) {
-            Text("FAHMUSIC WRAPPED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
-            Spacer(Modifier.height(4.dp))
-            Text("Your Listening Story", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Text("${state.recent.size} songs played • ~$totalMin min listened", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
-        }
-        StatsGrid(state, totalMin)
-        if (topArtists.isNotEmpty()) {
-            Text("Top Artists", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            topArtists.forEachIndexed { idx, (artist, count) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF1F1F1F)).padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("#${idx + 1}  $artist", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Text("$count plays", color = SpotifyColors.Muted, fontSize = 12.sp)
-                }
-            }
-        }
-        if (state.recent.isNotEmpty()) {
-            Text("Top Songs", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            state.recent.take(5).forEachIndexed { idx, track ->
-                SpotifyTrackRow(
-                    track = track,
-                    playing = state.currentTrack?.id == track.id,
-                    liked = state.liked.any { it.id == track.id },
-                    offline = state.offline.any { it.id == track.id },
-                    downloading = state.downloadingIds.contains(track.id),
-                    onPlay = { onPlayList(state.recent.take(5), idx) },
-                    onLike = { onLike(track) },
-                    onDownload = { onDownload(track) },
-                    onAdd = { onAddToPlaylist(track) },
+            Row(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clickable { page = (page - 1).coerceAtLeast(0) },
                 )
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clickable { page = (page + 1).coerceAtMost(4) },
+                )
+            }
+            Column(
+                modifier = Modifier.fillMaxSize().padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    repeat(5) { index ->
+                        Box(
+                            Modifier.weight(1f).height(3.dp).clip(CircleShape)
+                                .background(Color.White.copy(alpha = if (index <= page) 0.95f else 0.3f)),
+                        )
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    when (page) {
+                        0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("FAHMUSIC • YOUR YEAR IN SOUND", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                            Text("Your\nFahmusic\nWrapped", fontSize = 38.sp, lineHeight = 42.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                            Text("A little story about what you listened to.", fontSize = 15.sp, color = Color.White.copy(alpha = 0.85f))
+                        }
+                        1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("YOU SHOWED UP FOR THE MUSIC", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                            Text("$totalMinutes", fontSize = 66.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                            Text("minutes listened", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Spacer(Modifier.height(12.dp))
+                            Text("$playedCount ${pluralWord(playedCount, "song played", "songs played")}", fontSize = 17.sp, color = Color.White.copy(alpha = 0.88f))
+                        }
+                        2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("YOUR TOP ARTISTS", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                            if (artists.isEmpty()) Text("Your top artists will appear as you listen.", color = Color.White, fontSize = 17.sp)
+                            artists.take(5).forEachIndexed { index, (artist, count) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${index + 1}. $artist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("$count", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                                }
+                            }
+                        }
+                        3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("YOUR TOP SONG", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                            val topSong = songs.firstOrNull()
+                            if (topSong == null) {
+                                Text("Your listening receipt is ready when you are.", color = Color.White, fontSize = 18.sp)
+                            } else {
+                                AsyncImage(
+                                    model = topSong.thumbnailUrl,
+                                    contentDescription = topSong.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth(0.72f).aspectRatio(1f).clip(RoundedCornerShape(18.dp)),
+                                )
+                                Text(topSong.title, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(topSong.artist, fontSize = 16.sp, color = Color.White.copy(alpha = 0.85f))
+                                Text("${state.listeningStats.playCountsByTrack[topSong.id] ?: 0} ${pluralWord(state.listeningStats.playCountsByTrack[topSong.id] ?: 0, "play", "plays")}", fontSize = 14.sp, color = Color.White)
+                            }
+                        }
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("FAHMUSIC WRAPPED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                            Text("$totalMinutes min", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                            Text("Top artists", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
+                            artists.take(3).forEachIndexed { index, artist ->
+                                Text("${index + 1}. ${artist.first}", fontSize = 15.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Top songs", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
+                            songs.take(3).forEachIndexed { index, song ->
+                                Text("${index + 1}. ${song.title}", fontSize = 14.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Made with Fahmusic", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
+                            Button(
+                                onClick = { shareWrappedPoster(context, totalMinutes, artists, songs) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            ) {
+                                Text("Share to Instagram", color = Color.Black, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                Text("Tap left or right to continue • ${page + 1}/5", fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
             }
         }
     }
@@ -649,10 +888,11 @@ private fun WrappedContent(
 
 @Composable
 private fun StatsGrid(state: UiState, totalMin: Long) {
+    val songsPlayed = state.listeningStats.playCountsByTrack.values.sum()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(totalMin.toString(), "Minutes listened", Modifier.weight(1f))
-            StatCard(state.recent.size.toString(), "Songs played", Modifier.weight(1f))
+            StatCard(songsPlayed.toString(), "Songs played", Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(state.liked.size.toString(), "Liked songs", Modifier.weight(1f))
@@ -660,6 +900,34 @@ private fun StatsGrid(state: UiState, totalMin: Long) {
         }
     }
 }
+
+private fun wrappedTracks(state: UiState): List<Track> =
+    (state.recent + state.liked + state.offline + state.cached + state.playlists.flatMap { it.tracks })
+        .distinctBy { it.id }
+
+private fun wrappedTopArtists(state: UiState): List<Pair<String, Int>> {
+    val tracksById = wrappedTracks(state).associateBy { it.id }
+    val counts = state.listeningStats.playCountsByTrack
+        .mapNotNull { (id, count) -> tracksById[id]?.let { it.artist to count } }
+        .groupingBy { it.first }
+        .fold(0) { total, entry -> total + entry.second }
+        .entries
+        .map { it.key to it.value }
+        .sortedByDescending { it.second }
+    return counts.ifEmpty { state.recent.groupingBy { it.artist }.eachCount().entries.map { it.key to it.value }.sortedByDescending { it.second } }
+        .take(5)
+}
+
+private fun wrappedTopSongs(state: UiState): List<Track> {
+    val tracksById = wrappedTracks(state).associateBy { it.id }
+    val ranked = state.listeningStats.playCountsByTrack.entries
+        .sortedByDescending { it.value }
+        .mapNotNull { tracksById[it.key] }
+    return ranked.ifEmpty { state.recent }.take(5)
+}
+
+private fun pluralWord(count: Int, singular: String, plural: String): String =
+    if (count == 1) singular else plural
 
 @Composable
 private fun StatCard(value: String, label: String, modifier: Modifier = Modifier) {
@@ -716,7 +984,7 @@ private fun SpotifyRadioCard(station: RadioStation, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SpotifySquareCard(track: Track, onClick: () -> Unit) {
+private fun SpotifySquareCard(track: Track, typeLabel: String? = null, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(154.dp)
@@ -729,8 +997,65 @@ private fun SpotifySquareCard(track: Track, onClick: () -> Unit) {
             model = track.thumbnailUrl, contentDescription = track.title, contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(SpotifyColors.ElevatedSoft),
         )
+        typeLabel?.let { Text(it.uppercase(), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green) }
         Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 2, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
         Text(track.artist, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun FavoriteArtistAvatar(track: Track) {
+    Column(
+        modifier = Modifier.width(84.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        AsyncImage(
+            model = track.thumbnailUrl,
+            contentDescription = track.artist,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(72.dp).clip(CircleShape).background(SpotifyColors.Elevated),
+        )
+        Text(track.artist, fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun FeaturedMixCard(
+    tracks: List<Track>,
+    onPreview: () -> Unit,
+    onAdd: () -> Unit,
+) {
+    val featured = tracks.firstOrNull() ?: return
+    Column(
+        modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(22.dp), strong = true).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = featured.thumbnailUrl,
+                contentDescription = featured.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(104.dp).aspectRatio(1f).clip(RoundedCornerShape(14.dp)),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("MADE FOR YOU", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
+                Text(featured.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${tracks.size} ${pluralWord(tracks.size, "track", "tracks")}", fontSize = 12.sp, color = SpotifyColors.Muted)
+                Text(tracks.take(3).joinToString(" • ") { it.artist }, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(onClick = onPreview) { Text("Preview", color = Color.White) }
+            TextButton(onClick = onAdd) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = SpotifyColors.Green)
+                Text("Add to Library", color = SpotifyColors.Green)
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onPreview, modifier = Modifier.size(48.dp).clip(CircleShape).background(SpotifyColors.Green)) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play mix", tint = Color.Black)
+            }
+        }
     }
 }
 
@@ -786,7 +1111,21 @@ private fun SearchScreen(
                         pair.forEach { (title, colorHex) ->
                             Box(modifier = Modifier.weight(1f).height(94.dp).clip(RoundedCornerShape(8.dp)).background(Color(colorHex)).clickable { onSearch(title) }.padding(12.dp)) {
                                 Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                Box(modifier = Modifier.size(56.dp).align(Alignment.BottomEnd).rotate(22f).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.25f)))
+                                val genreIcon = when {
+                                    title.contains("radio", ignoreCase = true) -> Icons.Rounded.Radio
+                                    title.contains("book", ignoreCase = true) -> Icons.Rounded.MenuBook
+                                    title.contains("rock", ignoreCase = true) -> Icons.Rounded.MusicNote
+                                    title.contains("chill", ignoreCase = true) -> Icons.Rounded.Bedtime
+                                    title.contains("islam", ignoreCase = true) -> Icons.Rounded.AutoAwesome
+                                    else -> Icons.Rounded.MusicNote
+                                }
+                                Box(
+                                    modifier = Modifier.size(56.dp).align(Alignment.BottomEnd).rotate(22f)
+                                        .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.25f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(genreIcon, contentDescription = null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(30.dp))
+                                }
                             }
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -796,7 +1135,7 @@ private fun SearchScreen(
             state.searchResults.isEmpty() -> Box(modifier = Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) { Text("No results found.", color = SpotifyColors.Muted) }
             else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(state.searchResults, key = { _, t -> t.id }) { idx, track ->
-                    SpotifyTrackRow(track, state.currentTrack?.id == track.id, state.liked.any { it.id == track.id }, state.offline.any { it.id == track.id }, state.downloadingIds.contains(track.id), { onPlayList(state.searchResults, idx) }, { onLike(track) }, { onDownload(track) }, { onAddToPlaylist(track) })
+                    SpotifyTrackRow(track, state.currentTrack?.id == track.id, state.liked.any { it.id == track.id }, state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id }, state.downloadingIds.contains(track.id), { onPlayList(state.searchResults, idx) }, { onLike(track) }, { onDownload(track) }, { onAddToPlaylist(track) })
                 }
             }
         }
@@ -867,6 +1206,8 @@ private fun LibraryScreen(
 ) {
     val openedPlaylist = state.playlists.find { it.id == state.openPlaylistId }
     if (openedPlaylist != null) {
+        val cachedIds = (state.offline + state.cached).map { it.id }.toSet()
+        val visibleTracks = if (state.isOnline) openedPlaylist.tracks else openedPlaylist.tracks.filter { it.id in cachedIds }
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 IconButton(onClick = { onOpenPlaylist(null) }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
@@ -875,30 +1216,38 @@ private fun LibraryScreen(
                 IconButton(onClick = { onDeletePlaylist(openedPlaylist.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = SpotifyColors.Muted) }
             }
             Box(modifier = Modifier.size(180.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(6.dp)).background(SpotifyColors.Elevated)) {
-                AsyncImage(model = openedPlaylist.tracks.firstOrNull()?.thumbnailUrl, contentDescription = openedPlaylist.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                AsyncImage(
+                    model = openedPlaylist.coverUrl.ifBlank { openedPlaylist.tracks.firstOrNull()?.thumbnailUrl.orEmpty() },
+                    contentDescription = openedPlaylist.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
             Spacer(Modifier.height(14.dp))
             Text(openedPlaylist.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
             val meta = buildString {
-                append("${openedPlaylist.kind.label} • ${openedPlaylist.tracks.size} songs")
+                append("${openedPlaylist.kind.label} • ${visibleTracks.size} ${pluralWord(visibleTracks.size, "song", "songs")}")
                 if (openedPlaylist.inviteCode.isNotEmpty()) append(" • ${openedPlaylist.inviteCode}")
+                if (!state.isOnline && visibleTracks.size < openedPlaylist.tracks.size) {
+                    append(" available offline")
+                }
             }
             Text(meta, fontSize = 13.sp, color = SpotifyColors.Muted)
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = { onPlayShuffle(openedPlaylist.tracks) }) {
+                IconButton(onClick = { onPlayShuffle(visibleTracks) }) {
                     Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffle) SpotifyColors.Green else SpotifyColors.Muted, modifier = Modifier.size(26.dp))
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
-                    modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyColors.Green).clickable { if (openedPlaylist.tracks.isNotEmpty()) onPlayList(openedPlaylist.tracks, 0) },
+                    modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyColors.Green).clickable { if (visibleTracks.isNotEmpty()) onPlayList(visibleTracks, 0) },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(30.dp)) }
             }
             Spacer(Modifier.height(12.dp))
             LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(openedPlaylist.tracks, key = { _, t -> t.id }) { idx, track ->
-                    SpotifyTrackRow(track, state.currentTrack?.id == track.id, state.liked.any { it.id == track.id }, state.offline.any { it.id == track.id }, state.downloadingIds.contains(track.id), { onPlayList(openedPlaylist.tracks, idx) }, { onLike(track) }, { onDownload(track) }, onRemove = { onRemoveFromPlaylist(openedPlaylist.id, track.id) })
+                itemsIndexed(visibleTracks, key = { _, t -> t.id }) { idx, track ->
+                    SpotifyTrackRow(track, state.currentTrack?.id == track.id, state.liked.any { it.id == track.id }, state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id }, state.downloadingIds.contains(track.id), { onPlayList(visibleTracks, idx) }, { onLike(track) }, { onDownload(track) }, onRemove = { onRemoveFromPlaylist(openedPlaylist.id, track.id) })
                 }
             }
         }
@@ -920,29 +1269,43 @@ private fun LibraryScreen(
         Spacer(Modifier.height(14.dp))
         when (state.libraryFilter) {
             LibraryFilter.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item { LibraryPinRow("Liked Songs", "Playlist • ${state.liked.size} songs", SpotifyColors.current.tile1, Icons.Rounded.Favorite) { onFilter(LibraryFilter.LIKED) } }
-                item { LibraryPinRow("Downloads", "Offline • ${state.offline.size} songs", SpotifyColors.current.tile2, Icons.Rounded.DownloadDone) { onFilter(LibraryFilter.OFFLINE) } }
+                item { LibraryPinRow("Liked Songs", "Playlist • ${state.liked.size} ${pluralWord(state.liked.size, "song", "songs")}", SpotifyColors.current.tile1, Icons.Rounded.Favorite) { onFilter(LibraryFilter.LIKED) } }
+                val localTracks = (state.offline + state.cached).distinctBy { it.id }
+                item { LibraryPinRow("Downloads", "Offline • ${localTracks.size} ${pluralWord(localTracks.size, "song", "songs")}", SpotifyColors.current.tile2, Icons.Rounded.DownloadDone) { onFilter(LibraryFilter.OFFLINE) } }
                 items(state.playlists, key = { it.id }) { pl ->
                     Row(modifier = Modifier.fillMaxWidth().clickable { onOpenPlaylist(pl.id) }, verticalAlignment = Alignment.CenterVertically) {
-                        AsyncImage(model = pl.tracks.firstOrNull()?.thumbnailUrl, contentDescription = pl.name, contentScale = ContentScale.Crop, modifier = Modifier.size(62.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Elevated))
+                        AsyncImage(model = pl.coverUrl.ifBlank { pl.tracks.firstOrNull()?.thumbnailUrl.orEmpty() }, contentDescription = pl.name, contentScale = ContentScale.Crop, modifier = Modifier.size(62.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Elevated))
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text("${pl.kind.label} • ${pl.tracks.size} songs", fontSize = 13.sp, color = SpotifyColors.Muted)
+                            Text("${pl.kind.label} • ${pl.tracks.size} ${pluralWord(pl.tracks.size, "song", "songs")}", fontSize = 13.sp, color = SpotifyColors.Muted)
                         }
                     }
                 }
             }
-            LibraryFilter.LIKED -> TrackListSection(state.liked, state, "Songs you like will appear here.", onPlayList, onLike, onDownload, onAdd = onAddToPlaylist)
-            LibraryFilter.OFFLINE -> TrackListSection(state.offline, state, "Downloaded songs appear here.", onPlayList, onLike, null, onRemove = onRemoveOffline, onAdd = onAddToPlaylist)
+            LibraryFilter.LIKED -> {
+                val localIds = (state.offline + state.cached).map { it.id }.toSet()
+                val tracks = if (state.isOnline) state.liked else state.liked.filter { it.id in localIds }
+                TrackListSection(tracks, state, "Songs you like will appear here.", onPlayList, onLike, if (state.isOnline) onDownload else null, onAdd = onAddToPlaylist)
+            }
+            LibraryFilter.OFFLINE -> TrackListSection(
+                (state.offline + state.cached).distinctBy { it.id },
+                state,
+                "Downloaded and cached songs appear here.",
+                onPlayList,
+                onLike,
+                null,
+                onRemove = onRemoveOffline,
+                onAdd = onAddToPlaylist,
+            )
         }
     }
 }
 
 @Composable
 private fun StatsScreen(state: UiState, onBack: () -> Unit) {
-    val totalMin = state.recent.sumOf { if (it.durationSec > 0) it.durationSec else 180L } / 60L
-    val topArtists = state.recent.groupingBy { it.artist }.eachCount().entries.sortedByDescending { it.value }.take(5)
+    val totalMin = state.listeningStats.totalListenedSeconds / 60L
+    val topArtists = wrappedTopArtists(state)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -955,7 +1318,7 @@ private fun StatsScreen(state: UiState, onBack: () -> Unit) {
         itemsIndexed(topArtists) { idx, (artist, count) ->
             Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF1F1F1F)).padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("${idx + 1}. $artist", color = Color.White, fontWeight = FontWeight.Medium)
-                Text("$count plays", color = SpotifyColors.Muted, fontSize = 12.sp)
+                Text("$count ${pluralWord(count, "play", "plays")}", color = SpotifyColors.Muted, fontSize = 12.sp)
             }
         }
     }
@@ -1029,14 +1392,24 @@ private fun ProfileDrawerOverlay(
     onInvite: () -> Unit,
     onMessages: () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)).clickable(onClick = onDismiss)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(onClick = onDismiss)
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { _, dragAmount ->
+                    if (dragAmount < -36f) onDismiss()
+                }
+            },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(296.dp)
                 .padding(8.dp)
                 .liquidGlass(RoundedCornerShape(28.dp), strong = true)
-                .clickable(enabled = false) {}
+                .clickable(onClick = {})
                 .statusBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1052,17 +1425,21 @@ private fun ProfileDrawerOverlay(
             HorizontalDivider(color = Color(0xFF2E2E2E))
             Spacer(Modifier.height(8.dp))
             listOf(
-                "Listening stats" to onStats,
-                "Recents" to onRecents,
-                "Your updates" to onUpdates,
-                "Settings and privacy" to onSettings,
-                "Invite friend" to onInvite,
-                "Messages" to onMessages,
-            ).forEach { (label, action) ->
-                Text(
-                    label, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Color.White,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = action).padding(vertical = 12.dp, horizontal = 4.dp),
-                )
+                Triple("Listening stats", Icons.Rounded.TrendingUp, onStats),
+                Triple("Recents", Icons.Rounded.History, onRecents),
+                Triple("Your updates", Icons.Rounded.Notifications, onUpdates),
+                Triple("Settings and privacy", Icons.Rounded.Settings, onSettings),
+                Triple("Invite friend", Icons.Rounded.PersonAdd, onInvite),
+                Triple("Messages", Icons.Rounded.Message, onMessages),
+            ).forEach { (label, icon, action) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = action).padding(vertical = 12.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(icon, contentDescription = null, tint = SpotifyColors.Muted, modifier = Modifier.size(22.dp))
+                    Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                }
             }
         }
     }
@@ -1071,6 +1448,7 @@ private fun ProfileDrawerOverlay(
 @Composable
 private fun CreateSheetOverlay(
     onDismiss: () -> Unit,
+    onImportPlaylist: () -> Unit,
     onPick: (PlaylistKind) -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)).clickable(onClick = onDismiss)) {
@@ -1080,7 +1458,7 @@ private fun CreateSheetOverlay(
                 .fillMaxWidth()
                 .padding(10.dp)
                 .liquidGlass(RoundedCornerShape(28.dp), strong = true)
-                .clickable(enabled = false) {}
+                .clickable(onClick = {})
                 .navigationBarsPadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1088,6 +1466,7 @@ private fun CreateSheetOverlay(
             CreateOptionRow(Icons.Rounded.MusicNote, "Playlist", "Build a playlist with songs") { onPick(PlaylistKind.PLAYLIST) }
             CreateOptionRow(Icons.Rounded.GroupAdd, "Collaborative Playlist", "Share a code & build with friends") { onPick(PlaylistKind.COLLAB) }
             CreateOptionRow(Icons.Rounded.AutoAwesome, "Blend", "Mix your music taste with a friend") { onPick(PlaylistKind.BLEND) }
+            CreateOptionRow(Icons.Rounded.Download, "Import Playlist", "Paste a Spotify playlist link to add it", onImportPlaylist)
         }
     }
 }
@@ -1116,9 +1495,9 @@ private fun LibraryPinRow(title: String, subtitle: String, brush: Brush, icon: I
             Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-            Text(subtitle, fontSize = 13.sp, color = SpotifyColors.Muted)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 13.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1144,7 +1523,7 @@ private fun TrackListSection(
                 track = track,
                 playing = state.currentTrack?.id == track.id,
                 liked = state.liked.any { it.id == track.id },
-                offline = state.offline.any { it.id == track.id },
+                offline = state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id },
                 downloading = state.downloadingIds.contains(track.id),
                 onPlay = { onPlayList(tracks, idx) },
                 onLike = { onLike(track) },
@@ -1203,11 +1582,15 @@ private fun SettingsScreen(
     onSelectTheme: (AppTheme) -> Unit,
     onToggleAutoRadio: (Boolean) -> Unit,
     onTogglePublicMusic: (Boolean) -> Unit,
+    onToggleKeepRecentOffline: (Boolean) -> Unit,
+    onSetCacheLimit: (Int) -> Unit,
+    onClearCache: () -> Unit,
     onClearHistory: () -> Unit,
     onClearOffline: () -> Unit,
     onOpenSleep: () -> Unit,
 ) {
     val totalMb = state.offline.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
+    val cacheMb = state.cached.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
     val activeTheme = state.settings.resolvedTheme()
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
@@ -1285,6 +1668,12 @@ private fun SettingsScreen(
                 Text("Playback", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 SettingToggleRow("Autoplay (Song Radio)", "Keep playing similar songs when queue ends", state.settings.autoRadio, onToggleAutoRadio)
                 SettingToggleRow("Save copy to Music folder", "Also save downloads in Music/Fahmusic", state.settings.saveToPublicMusic, onTogglePublicMusic)
+                SettingToggleRow(
+                    "Keep Recent Tracks Offline",
+                    "Automatically cache played tracks and the next song",
+                    state.settings.keepRecentTracksOffline,
+                    onToggleKeepRecentOffline,
+                )
                 Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSleep).padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column { Text("Sleep Timer", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White); Text(if (state.sleepEndsAtMs > 0L) "Active" else "Off", fontSize = 13.sp, color = SpotifyColors.Muted) }
                     Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = SpotifyColors.Muted)
@@ -1294,11 +1683,28 @@ private fun SettingsScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Privacy & Storage", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text("Playlists: ${state.playlists.size} • Liked: ${state.liked.size} • Downloads: ${state.offline.size} (${String.format("%.1f", totalMb)} MB)", fontSize = 13.sp, color = SpotifyColors.Muted)
+                Text(
+                    "Playlists: ${state.playlists.size} • Liked: ${state.liked.size} • Downloads: ${state.offline.size} (${String.format("%.1f", totalMb)} MB)",
+                    fontSize = 13.sp,
+                    color = SpotifyColors.Muted,
+                )
+                Text("Stream cache • ${String.format("%.1f", cacheMb)} MB", fontSize = 13.sp, color = SpotifyColors.Muted)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cache limit", fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    listOf(1, 2, 5, 10).forEach { gb ->
+                        TextButton(onClick = { onSetCacheLimit(gb) }) {
+                            Text(
+                                "${gb}G",
+                                color = if (state.settings.streamCacheLimitGb == gb) SpotifyColors.Green else SpotifyColors.Muted,
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextButton(onClick = onClearHistory) { Text("Clear history", color = Color.White) }
                     TextButton(onClick = onClearOffline) { Text("Clear downloads", color = SpotifyColors.Danger) }
                 }
+                TextButton(onClick = onClearCache) { Text("Clear Stream Cache", color = SpotifyColors.Danger) }
             }
         }
     }
@@ -1509,7 +1915,7 @@ private fun NowPlayingScreen(
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     itemsIndexed(state.queue, key = { i, t -> "${t.id}_$i" }) { idx, item ->
-                        SpotifyTrackRow(item, idx == state.queueIndex, state.liked.any { it.id == item.id }, state.offline.any { it.id == item.id }, false, { onPlayFromQueue(idx) })
+                        SpotifyTrackRow(item, idx == state.queueIndex, state.liked.any { it.id == item.id }, state.offline.any { it.id == item.id } || state.cached.any { it.id == item.id }, false, { onPlayFromQueue(idx) })
                     }
                 }
             }
@@ -1520,59 +1926,236 @@ private fun NowPlayingScreen(
 @Composable
 private fun TextInputDialog(title: String, initial: String = "", placeholder: String, confirmText: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var text by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = SpotifyColors.Elevated,
-        title = { Text(title, color = Color.White, fontWeight = FontWeight.Bold) },
-        text = { OutlinedTextField(value = text, onValueChange = { text = it }, placeholder = { Text(placeholder, color = SpotifyColors.Muted) }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Muted, focusedTextColor = Color.White, unfocusedTextColor = Color.White)) },
-        confirmButton = { Button(onClick = { if (text.isNotBlank()) onConfirm(text) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green)) { Text(confirmText, color = Color.Black, fontWeight = FontWeight.Bold) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = SpotifyColors.Muted) } },
+    FrostedDialog(
+        title = title,
+        onDismiss = onDismiss,
+        content = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text(placeholder, color = SpotifyColors.Muted) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SpotifyColors.Green,
+                    unfocusedBorderColor = SpotifyColors.Muted,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                ),
+            )
+        },
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = SpotifyColors.Muted) }
+            Button(
+                onClick = { if (text.isNotBlank()) onConfirm(text) },
+                colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+            ) {
+                Text(confirmText, color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ImportPlaylistDialog(
+    importing: Boolean,
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    FrostedDialog(
+        title = "Import Playlist",
+        onDismiss = onDismiss,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Paste a public Spotify playlist link.", color = SpotifyColors.Muted, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = { Text("https://open.spotify.com/playlist/…", color = SpotifyColors.Muted) },
+                    singleLine = true,
+                    enabled = !importing,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpotifyColors.Green,
+                        unfocusedBorderColor = SpotifyColors.Muted,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                    ),
+                )
+                if (importing) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = SpotifyColors.Green)
+                        Text("Reading playlist and track details…", color = SpotifyColors.Muted, fontSize = 13.sp)
+                    }
+                }
+            }
+        },
+        actions = {
+            TextButton(onClick = onDismiss, enabled = !importing) { Text("Close", color = SpotifyColors.Muted) }
+            Button(
+                onClick = { onImport(url.trim()) },
+                enabled = url.isNotBlank() && !importing,
+                colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+            ) {
+                Text(if (importing) "Importing…" else "Import", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        },
     )
 }
 
 @Composable
 private fun AddToPlaylistDialog(playlists: List<Playlist>, onDismiss: () -> Unit, onCreateNew: () -> Unit, onPick: (String) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = SpotifyColors.Elevated,
-        title = { Text("Add to playlist", color = Color.White, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onCreateNew) { Icon(Icons.Rounded.Add, contentDescription = null, tint = SpotifyColors.Green); Spacer(Modifier.width(6.dp)); Text("New playlist", color = SpotifyColors.Green, fontWeight = FontWeight.Bold) }
+    FrostedDialog(
+        title = "Add to playlist",
+        onDismiss = onDismiss,
+        content = {
+            Column(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onCreateNew) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = SpotifyColors.Green)
+                    Spacer(Modifier.width(6.dp))
+                    Text("New playlist", color = SpotifyColors.Green, fontWeight = FontWeight.Bold)
+                }
                 if (playlists.isEmpty()) Text("No playlists yet.", color = SpotifyColors.Muted, fontSize = 13.sp)
                 else playlists.forEach { pl ->
-                    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF181818)).clickable { onPick(pl.id) }.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818))
+                            .clickable { onPick(pl.id) }.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text(pl.name, color = Color.White, fontWeight = FontWeight.Medium)
-                        Text("${pl.tracks.size}", color = SpotifyColors.Muted, fontSize = 12.sp)
+                        Text(pl.tracks.size.toString(), color = SpotifyColors.Muted, fontSize = 12.sp)
                     }
                 }
             }
         },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Muted) } },
+        actions = { TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Muted) } },
     )
 }
 
 @Composable
 private fun SleepTimerDialog(onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val options = listOf(0, 10, 15, 30, 45, 60)
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = SpotifyColors.Elevated,
-        title = { Text("Sleep timer", color = Color.White, fontWeight = FontWeight.Bold) },
-        text = {
+    FrostedDialog(
+        title = "Sleep timer",
+        onDismiss = onDismiss,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 options.forEach { mins ->
-                    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF181818)).clickable { onPick(mins) }.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818))
+                            .clickable { onPick(mins) }.padding(12.dp),
+                    ) {
                         Text(if (mins == 0) "Turn off timer" else "$mins minutes", color = Color.White)
                     }
                 }
             }
         },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Muted) } },
+        actions = { TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Muted) } },
     )
+}
+
+@Composable
+private fun FrostedDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                    .liquidGlass(RoundedCornerShape(24.dp), strong = true)
+                    .clickable(onClick = {})
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                content()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions,
+                )
+            }
+        }
+    }
 }
 
 private fun formatTime(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = ms / 1000L
     return "${totalSec / 60L}:${(totalSec % 60L).toString().padStart(2, '0')}"
+}
+
+private fun shareWrappedPoster(
+    context: android.content.Context,
+    totalMinutes: Long,
+    artists: List<Pair<String, Int>>,
+    songs: List<Track>,
+) {
+    val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+    try {
+        val canvas = AndroidCanvas(bitmap)
+        val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                1080f,
+                1920f,
+                intArrayOf(SpotifyColors.current.accent.toArgb(), SpotifyColors.current.accentDeep.toArgb(), 0xFF100A12.toInt()),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, 1080f, 1920f, backgroundPaint)
+
+        fun textPaint(size: Float, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = size
+            typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
+
+        canvas.drawText("FAHMUSIC WRAPPED", 86f, 150f, textPaint(34f, true))
+        canvas.drawText("Your year in sound", 86f, 218f, textPaint(28f))
+        canvas.drawText("$totalMinutes", 86f, 450f, textPaint(138f, true))
+        canvas.drawText("MINUTES LISTENED", 92f, 510f, textPaint(28f, true))
+
+        canvas.drawText("TOP ARTISTS", 86f, 650f, textPaint(30f, true))
+        artists.take(5).forEachIndexed { index, (artist, count) ->
+            val label = "${index + 1}. ${artist.take(34)}"
+            canvas.drawText(label, 90f, 720f + index * 64f, textPaint(32f, true))
+            canvas.drawText("$count ${pluralWord(count, "play", "plays")}", 780f, 720f + index * 64f, textPaint(24f))
+        }
+
+        canvas.drawText("TOP SONGS", 86f, 1160f, textPaint(30f, true))
+        songs.take(5).forEachIndexed { index, song ->
+            canvas.drawText("${index + 1}. ${song.title.take(32)}", 90f, 1230f + index * 66f, textPaint(30f, true))
+            canvas.drawText(song.artist.take(36), 130f, 1262f + index * 66f, textPaint(20f))
+        }
+        canvas.drawText("Made with Fahmusic", 86f, 1810f, textPaint(25f))
+
+        val exportDir = File(context.cacheDir, "wrapped_share").apply { mkdirs() }
+        val image = File(exportDir, "fahmusic_wrapped.png")
+        FileOutputStream(image).use { output ->
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) error("Could not encode Wrapped image.")
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", image)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share your Fahmusic Wrapped"))
+    } catch (error: Exception) {
+        Toast.makeText(context, "Could not share Wrapped: ${error.message ?: "Unknown error"}", Toast.LENGTH_LONG).show()
+    } finally {
+        bitmap.recycle()
+    }
 }

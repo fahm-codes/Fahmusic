@@ -1,8 +1,14 @@
 package com.fahmusic.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.ComponentName
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
+import com.fahmusic.app.BuildConfig
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,10 +21,12 @@ import androidx.media3.session.SessionToken
 import com.fahmusic.app.data.AppMessage
 import com.fahmusic.app.data.AppSettings
 import com.fahmusic.app.data.AppTab
+import com.fahmusic.app.data.AppUpdateInfo
 import com.fahmusic.app.data.DownloadHelper
 import com.fahmusic.app.data.HomeFilter
 import com.fahmusic.app.data.HomeSection
 import com.fahmusic.app.data.LibraryFilter
+import com.fahmusic.app.data.ListeningStats
 import com.fahmusic.app.data.LocalStore
 import com.fahmusic.app.data.LyricsResult
 import com.fahmusic.app.data.OverlayPage
@@ -27,9 +35,11 @@ import com.fahmusic.app.data.PlaylistKind
 import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
 import com.fahmusic.app.data.Track
+import com.fahmusic.app.data.UpdateRepository
 import com.fahmusic.app.data.YouTubeRepository
 import com.fahmusic.app.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,8 +68,13 @@ data class UiState(
     val liked: List<Track> = emptyList(),
     val recent: List<Track> = emptyList(),
     val offline: List<Track> = emptyList(),
+    val cached: List<Track> = emptyList(),
+    val listeningStats: ListeningStats = ListeningStats(),
+    val isOnline: Boolean = true,
     val messages: List<AppMessage> = emptyList(),
     val settings: AppSettings = AppSettings(),
+    val availableUpdate: AppUpdateInfo? = null,
+    val updateCheckError: String? = null,
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = -1,
     val currentTrack: Track? = null,
@@ -72,6 +87,7 @@ data class UiState(
     val lyrics: LyricsResult = LyricsResult(found = false),
     val lyricsLoading: Boolean = false,
     val downloadingIds: Set<String> = emptySet(),
+    val isImportingPlaylist: Boolean = false,
     val sleepEndsAtMs: Long = 0L,
     val message: String? = null,
     val showNowPlayingSheet: Boolean = false,
@@ -82,6 +98,21 @@ data class UiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repo = YouTubeRepository()
     private val store = LocalStore(application)
+    private val updateRepository = UpdateRepository()
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val cachingIds = mutableSetOf<String>()
+    private val cacheJobs = mutableMapOf<String, Job>()
+    private val cacheThresholdHandledIds = mutableSetOf<String>()
+    private val playedCacheHandledIds = mutableSetOf<String>()
+    private var cacheGeneration = 0
+    private var lastProgressTickMs = 0L
+    private var lastListeningPersistMs = 0L
+    private var seekSuspendedUntilMs = 0L
+    private var listeningTrack: Track? = null
+    private var sessionListenedMillis = 0L
+    private var persistedSessionMillis = 0L
+    private var playCountRecorded = false
 
     private val _state = MutableStateFlow(
         UiState(
@@ -89,26 +120,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             liked = store.loadLiked(),
             recent = store.loadRecent(),
             offline = store.loadOffline(),
+            cached = store.loadCachedTracks(),
+            listeningStats = store.loadListeningStats(),
+            isOnline = isNetworkAvailable(),
             messages = store.loadMessages(),
             settings = store.loadSettings(),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private var updateCheckJob: Job? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var progressJob: Job? = null
     private var sleepJob: Job? = null
     private var radioLoading = false
+    private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _state.update { it.copy(isOnline = true) }
+            loadHome()
+            checkForUpdates()
+        }
+
+        override fun onLost(network: Network) {
+            val online = isNetworkAvailable()
+            _state.update {
+                it.copy(
+                    isOnline = online,
+                    homeSections = if (online) it.homeSections else emptyList(),
+                    homeLoading = false,
+                    homeError = null,
+                )
+            }
+            if (online) loadHome()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (!isPlaying) persistListeningSession()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val buffering = playbackState == Player.STATE_BUFFERING
             _state.update { it.copy(isBuffering = buffering) }
+            if (buffering) persistListeningSession()
             if (playbackState == Player.STATE_ENDED) {
                 playNext(auto = true)
             }
@@ -121,9 +178,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        runCatching { connectivityManager.registerDefaultNetworkCallback(connectivityCallback) }
         connectMediaController()
         loadHome()
         startProgressLoop()
+        checkForUpdates()
+    }
+
+    fun checkForUpdates() {
+        if (!_state.value.isOnline || updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            _state.update { it.copy(updateCheckError = null) }
+            try {
+                val update = updateRepository.findUpdate(BuildConfig.VERSION_NAME)
+                _state.update { it.copy(availableUpdate = update, updateCheckError = null) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                _state.update {
+                    it.copy(updateCheckError = error.message ?: "Could not check for updates.")
+                }
+            }
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        _state.update { it.copy(availableUpdate = null) }
+    }
+
+    fun clearUpdateCheckError() {
+        _state.update { it.copy(updateCheckError = null) }
     }
 
     private fun connectMediaController() {
@@ -146,6 +229,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         progressJob = viewModelScope.launch {
             while (true) {
                 val p = controller
+                val now = SystemClock.elapsedRealtime()
+                accumulateListeningTime(p, now)
                 if (p != null && _state.value.currentTrack != null) {
                     val dur = p.duration.takeIf { it > 0 }
                         ?: ((_state.value.currentTrack?.durationSec ?: 0L) * 1000L)
@@ -155,16 +240,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             durationMs = dur.coerceAtLeast(0L),
                         )
                     }
+                    maybeCacheAndPrefetch(p.currentPosition, dur)
                 }
+                if (now - lastListeningPersistMs >= 10_000L) persistListeningSession()
                 delay(500)
             }
         }
     }
 
     fun loadHome() {
+        if (!isNetworkAvailable()) {
+            _state.update {
+                it.copy(isOnline = false, homeSections = emptyList(), homeLoading = false, homeError = null)
+            }
+            return
+        }
         viewModelScope.launch {
-            _state.update { it.copy(homeLoading = true, homeError = null) }
-            runCatching { repo.loadHomeSections() }
+            _state.update { it.copy(homeLoading = true, homeError = null, isOnline = true) }
+            runCatching { repo.loadHomeSections(_state.value.liked.firstOrNull()) }
                 .onSuccess { sections ->
                     _state.update {
                         it.copy(
@@ -176,13 +269,160 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure {
                     _state.update {
-                        it.copy(
-                            homeLoading = false,
-                            homeError = "Connection error. Please try again.",
-                        )
+                        it.copy(homeLoading = false, homeError = "Connection error. Please try again.")
                     }
                 }
         }
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun accumulateListeningTime(player: Player?, nowMs: Long) {
+        val previous = lastProgressTickMs
+        lastProgressTickMs = nowMs
+        val track = listeningTrack ?: return
+        if (
+            player?.isPlaying == true &&
+            player.playbackState == Player.STATE_READY &&
+            !track.isLiveRadio &&
+            nowMs >= seekSuspendedUntilMs &&
+            previous > 0L
+        ) {
+            sessionListenedMillis += (nowMs - maxOf(previous, seekSuspendedUntilMs)).coerceAtMost(1_000L)
+        }
+    }
+
+    private fun persistListeningSession() {
+        lastListeningPersistMs = SystemClock.elapsedRealtime()
+        val track = listeningTrack ?: return
+        val listenedSeconds = sessionListenedMillis / 1_000L
+        val newlyListenedSeconds = listenedSeconds - persistedSessionMillis / 1_000L
+        val thresholdSeconds = if (track.durationSec in 1L..59L) (track.durationSec + 1L) / 2L else 30L
+        val shouldCountPlay = !playCountRecorded && listenedSeconds >= thresholdSeconds
+        if (newlyListenedSeconds <= 0L && !shouldCountPlay) return
+
+        val current = _state.value.listeningStats
+        val updated = current.copy(
+            totalListenedSeconds = current.totalListenedSeconds + newlyListenedSeconds.coerceAtLeast(0L),
+            listenedSecondsByTrack = if (newlyListenedSeconds > 0L) {
+                current.listenedSecondsByTrack +
+                    (track.id to ((current.listenedSecondsByTrack[track.id] ?: 0L) + newlyListenedSeconds))
+            } else {
+                current.listenedSecondsByTrack
+            },
+            playCountsByTrack = if (shouldCountPlay) {
+                current.playCountsByTrack + (track.id to ((current.playCountsByTrack[track.id] ?: 0) + 1))
+            } else {
+                current.playCountsByTrack
+            },
+        )
+        persistedSessionMillis = listenedSeconds * 1_000L
+        if (shouldCountPlay) playCountRecorded = true
+        store.saveListeningStats(updated)
+        _state.update { it.copy(listeningStats = updated) }
+    }
+
+    private fun finishListeningSession() {
+        persistListeningSession()
+        listeningTrack = null
+        sessionListenedMillis = 0L
+        persistedSessionMillis = 0L
+        playCountRecorded = false
+    }
+
+    private fun beginListeningSession(track: Track) {
+        listeningTrack = track
+        sessionListenedMillis = 0L
+        persistedSessionMillis = 0L
+        playCountRecorded = false
+        lastProgressTickMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun maybeCacheAndPrefetch(positionMs: Long, durationMs: Long) {
+        val state = _state.value
+        val track = state.currentTrack ?: return
+        if (!state.isOnline || !state.settings.keepRecentTracksOffline || track.isLiveRadio) return
+        if (state.isPlaying && playedCacheHandledIds.add(track.id)) {
+            cacheTrackInBackground(track)
+        }
+        if (durationMs <= 0L || positionMs * 5L < durationMs) return
+        if (cacheThresholdHandledIds.add(track.id)) {
+            state.queue.getOrNull(state.queueIndex + 1)?.let { cacheTrackInBackground(it) }
+        }
+    }
+
+    private fun cacheTrackInBackground(track: Track) {
+        if (track.isLiveRadio || !cachingIds.add(track.id)) return
+        if (_state.value.cached.any { it.id == track.id && !it.localPath.isNullOrBlank() && File(it.localPath).exists() }) {
+            cachingIds.remove(track.id)
+            return
+        }
+        val generation = cacheGeneration
+        cacheJobs[track.id] = viewModelScope.launch {
+            runCatching {
+                DownloadHelper.cacheTrack(store, repo.resolveStream(track))
+            }.onSuccess { cachedTrack ->
+                if (generation != cacheGeneration) {
+                    store.removeCachedFile(cachedTrack)
+                } else {
+                    val updated = listOf(
+                        cachedTrack.copy(
+                            lastPlayedAtMs = if (track.id == _state.value.currentTrack?.id) System.currentTimeMillis() else 0L,
+                        ),
+                    ) + _state.value.cached.filterNot { it.id == cachedTrack.id }
+                    val trimmed = trimCache(updated)
+                    store.saveCachedTracks(trimmed)
+                    _state.update { it.copy(cached = trimmed) }
+                }
+            }.onFailure {
+                cacheThresholdHandledIds.remove(track.id)
+                playedCacheHandledIds.remove(track.id)
+            }
+            cachingIds.remove(track.id)
+            cacheJobs.remove(track.id)
+        }
+    }
+
+    private fun trimCache(items: List<Track>): List<Track> {
+        val maxBytes = _state.value.settings.streamCacheLimitGb.toLong() * 1024L * 1024L * 1024L
+        var totalBytes = items.sumOf { it.sizeBytes }
+        val kept = items.sortedByDescending { it.lastPlayedAtMs }.toMutableList()
+        val evict = kept.sortedBy { it.lastPlayedAtMs }.iterator()
+        while ((totalBytes > maxBytes || kept.size > 200) && evict.hasNext()) {
+            val oldest = evict.next()
+            kept.remove(oldest)
+            totalBytes -= oldest.sizeBytes
+            store.removeCachedFile(oldest)
+        }
+        return kept
+    }
+
+    fun clearStreamCache() {
+        cacheGeneration += 1
+        cacheJobs.values.forEach { it.cancel() }
+        cacheJobs.clear()
+        cachingIds.clear()
+        store.clearStreamCache()
+        _state.update { it.copy(cached = emptyList()) }
+        showMessage("Stream cache cleared; downloads are unchanged")
+    }
+
+    fun setStreamCacheLimit(gigabytes: Int) {
+        if (gigabytes !in listOf(1, 2, 5, 10)) return
+        updateSettings { it.copy(streamCacheLimitGb = gigabytes) }
+        val trimmed = trimCache(_state.value.cached)
+        store.saveCachedTracks(trimmed)
+        _state.update { it.copy(cached = trimmed) }
+    }
+
+    fun persistListeningNow() {
+        accumulateListeningTime(controller, SystemClock.elapsedRealtime())
+        persistListeningSession()
     }
 
     fun setTab(tab: AppTab) {
@@ -209,6 +449,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setHomeFilter(filter: HomeFilter) {
         _state.update { it.copy(homeFilter = filter, activeTab = AppTab.HOME, overlayPage = OverlayPage.NONE) }
         if (filter == HomeFilter.AUDIOBOOKS && _state.value.audiobooks.isEmpty()) {
+            if (!isNetworkAvailable()) {
+                _state.update { it.copy(audiobooks = (it.offline + it.cached).distinctBy(Track::id), audiobooksLoading = false) }
+                return
+            }
             viewModelScope.launch {
                 _state.update { it.copy(audiobooksLoading = true) }
                 val books = repo.loadAudiobooks(16)
@@ -247,6 +491,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(searchResults = emptyList(), searchLoading = false) }
             return
         }
+        if (!isNetworkAvailable()) {
+            val localTracks = (_state.value.offline + _state.value.cached + _state.value.liked)
+                .distinctBy { it.id }
+                .filter { "${it.title} ${it.artist}".contains(clean, ignoreCase = true) }
+            _state.update { it.copy(isOnline = false, searchResults = localTracks, searchLoading = false) }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(searchLoading = true) }
             runCatching { repo.searchTracks(clean, 20) }
@@ -265,6 +516,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playTrack(track: Track) {
+        controller?.pause()
+        finishListeningSession()
+        if (!track.isLiveRadio) beginListeningSession(track)
         viewModelScope.launch {
             _state.update {
                 it.copy(
@@ -278,10 +532,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val offlineCopy = _state.value.offline.find { it.id == track.id }
                 ?.takeIf { !it.localPath.isNullOrBlank() && File(it.localPath).exists() }
+            val cachedCopy = _state.value.cached.find { it.id == track.id }
+                ?.takeIf { !it.localPath.isNullOrBlank() && File(it.localPath).exists() }
 
             if (offlineCopy != null && !offlineCopy.localPath.isNullOrBlank()) {
                 startExoPlayer(Uri.fromFile(File(offlineCopy.localPath)), offlineCopy)
                 showMessage("Playing from Downloads")
+            } else if (cachedCopy != null && !cachedCopy.localPath.isNullOrBlank()) {
+                val touched = cachedCopy.copy(lastPlayedAtMs = System.currentTimeMillis())
+                val updated = _state.value.cached.map { if (it.id == touched.id) touched else it }
+                store.saveCachedTracks(updated)
+                _state.update { it.copy(cached = updated) }
+                startExoPlayer(Uri.fromFile(File(touched.localPath!!)), touched)
+                showMessage("Playing from stream cache")
+            } else if (!_state.value.isOnline || !isNetworkAvailable()) {
+                _state.update { it.copy(isOnline = false, isBuffering = false, isPlaying = false) }
+                showMessage("This track is not available offline.")
             } else {
                 runCatching { repo.resolveStream(track) }
                     .onSuccess { resolved ->
@@ -294,8 +560,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
             }
 
-            fetchLyrics(track)
-            if (_state.value.settings.autoRadio && !track.isLiveRadio) {
+            if (_state.value.isOnline) fetchLyrics(track)
+            if (_state.value.isOnline && _state.value.settings.autoRadio && !track.isLiveRadio) {
                 val st = _state.value
                 if (st.queue.size - st.queueIndex <= 2) {
                     loadRadioQueue(track, replace = false)
@@ -305,6 +571,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playRadioStation(station: RadioStation) {
+        controller?.pause()
+        finishListeningSession()
         val radioTrack = Track(
             id = station.id,
             title = station.title,
@@ -355,6 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(positionMs: Long) {
         if (_state.value.currentTrack?.isLiveRadio == true) return
+        seekSuspendedUntilMs = SystemClock.elapsedRealtime() + 1_000L
         controller?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
     }
@@ -551,6 +820,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showMessage(if (code.isNotEmpty()) "Created ${kind.label} • Code: $code" else "Created playlist “$clean”")
     }
 
+    fun importSpotifyPlaylist(link: String) {
+        if (!isNetworkAvailable()) {
+            showMessage("Connect to the internet to import a Spotify playlist.")
+            return
+        }
+        _state.update { it.copy(isImportingPlaylist = true) }
+        viewModelScope.launch {
+            val result = runCatching { repo.importSpotifyPlaylist(link) }
+            result.onSuccess { imported ->
+                val playlist = Playlist(
+                    id = "spotify_${imported.id}",
+                    name = imported.name,
+                    tracks = imported.tracks,
+                    coverUrl = imported.coverUrl,
+                )
+                _state.update { state ->
+                    val updated = listOf(playlist) + state.playlists.filterNot { it.id == playlist.id }
+                    store.savePlaylists(updated)
+                    state.copy(
+                        playlists = updated,
+                        activeTab = AppTab.LIBRARY,
+                        libraryFilter = LibraryFilter.PLAYLISTS,
+                        openPlaylistId = playlist.id,
+                    )
+                }
+                showMessage("Added ${playlist.name} with ${playlist.tracks.size} ${if (playlist.tracks.size == 1) "song" else "songs"} to Your Library")
+            }.onFailure { error ->
+                showMessage("Playlist import failed: ${error.message ?: "Unknown error"}")
+            }
+            _state.update { it.copy(isImportingPlaylist = false) }
+        }
+    }
+
     fun renamePlaylist(playlistId: String, newName: String) {
         val clean = newName.trim()
         if (clean.isEmpty()) return
@@ -634,10 +936,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearMessage() = _state.update { it.copy(message = null) }
 
     override fun onCleared() {
+        persistListeningNow()
         progressJob?.cancel()
         sleepJob?.cancel()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
+        runCatching { connectivityManager.unregisterNetworkCallback(connectivityCallback) }
         super.onCleared()
     }
 }

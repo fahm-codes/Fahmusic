@@ -46,4 +46,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        viewModel.persistListeningNow()
+        super.onStop()
+    }
 }
