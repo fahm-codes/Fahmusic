@@ -136,6 +136,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private var homeLoadJob: Job? = null
+    private var homeTasteRefreshJob: Job? = null
+    private var lastHomeTasteRefreshMs: Long? = null
     private var updateCheckJob: Job? = null
     private var playlistSuggestionJob: Job? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -264,29 +267,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadHome() {
+        homeLoadJob?.cancel()
         if (!isNetworkAvailable()) {
             _state.update {
                 it.copy(isOnline = false, homeSections = emptyList(), homeLoading = false, homeError = null)
             }
             return
         }
-        viewModelScope.launch {
+        homeLoadJob = viewModelScope.launch {
             _state.update { it.copy(homeLoading = true, homeError = null, isOnline = true) }
-            runCatching { repo.loadHomeSections(_state.value.liked.firstOrNull()) }
-                .onSuccess { sections ->
-                    _state.update {
-                        it.copy(
-                            homeSections = sections,
-                            homeLoading = false,
-                            homeError = if (sections.isEmpty()) "No songs loaded. Check your connection and retry." else null,
-                        )
+            val taste = _state.value
+            val importedTracks = taste.playlists
+                .filter { it.id.startsWith("spotify_") }
+                .flatMap { it.tracks }
+            try {
+                val recommendedSections = repo.loadHomeSections(
+                    recentTracks = taste.recent,
+                    likedTracks = taste.liked,
+                    importedTracks = importedTracks,
+                    playCountsByTrack = taste.listeningStats.playCountsByTrack,
+                )
+                val personalTracks = (taste.recent + taste.liked + importedTracks)
+                    .distinctBy { it.id }
+                    .take(10)
+                val sections = buildList {
+                    if (personalTracks.isNotEmpty()) {
+                        add(HomeSection("Your top mixes", "based on your listening", personalTracks))
                     }
-                }
-                .onFailure {
-                    _state.update {
-                        it.copy(homeLoading = false, homeError = "Connection error. Please try again.")
+                    if (taste.recent.isNotEmpty()) {
+                        add(HomeSection("Jump back in", "recently played", taste.recent.take(10)))
                     }
+                    addAll(recommendedSections)
                 }
+                _state.update {
+                    it.copy(
+                        homeSections = sections,
+                        homeLoading = false,
+                        homeError = if (sections.isEmpty()) "No songs loaded. Check your connection and retry." else null,
+                    )
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                _state.update {
+                    it.copy(homeLoading = false, homeError = "Connection error. Please try again.")
+                }
+            }
+        }
+    }
+
+    private fun scheduleHomeTasteRefresh(force: Boolean = false) {
+        if (!isNetworkAvailable()) return
+        val now = SystemClock.elapsedRealtime()
+        val lastRefresh = lastHomeTasteRefreshMs
+        if (!force && lastRefresh != null && now - lastRefresh < 2 * 60_000L) return
+
+        homeTasteRefreshJob?.cancel()
+        homeTasteRefreshJob = viewModelScope.launch {
+            delay(1_000L)
+            if (!isNetworkAvailable()) return@launch
+            lastHomeTasteRefreshMs = SystemClock.elapsedRealtime()
+            loadHome()
         }
     }
 
@@ -741,6 +781,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             store.saveLiked(updated)
             st.copy(liked = updated)
         }
+        scheduleHomeTasteRefresh(force = true)
     }
 
     private fun addRecent(track: Track) {
@@ -750,6 +791,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             store.saveRecent(updated)
             st.copy(recent = updated)
         }
+        scheduleHomeTasteRefresh()
     }
 
     fun downloadTrack(track: Track) {
@@ -802,6 +844,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearHistory() {
         store.saveRecent(emptyList())
         _state.update { it.copy(recent = emptyList()) }
+        scheduleHomeTasteRefresh(force = true)
         showMessage("Listening history cleared")
     }
 
@@ -860,6 +903,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         openPlaylistId = playlist.id,
                     )
                 }
+                scheduleHomeTasteRefresh(force = true)
                 showMessage("Added ${playlist.name} with ${playlist.tracks.size} ${if (playlist.tracks.size == 1) "song" else "songs"} to Your Library")
             }.onFailure { error ->
                 showMessage("Playlist import failed: ${error.message ?: "Unknown error"}")

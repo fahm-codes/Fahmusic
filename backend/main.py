@@ -83,10 +83,10 @@ RADIO_STATIONS = [
 ]
 
 HOME_SECTIONS = [
-    ("বাংলা জনপ্রিয় গান", "bangla hit songs audio"),
-    ("বাংলা আধুনিক ও ব্যান্ড", "bangla band songs classic"),
-    ("রবীন্দ্র ও নজরুল সংগীত", "rabindra sangeet nazrul geeti"),
-    ("হিন্দি ও আন্তর্জাতিক হিটস", "top viral songs audio"),
+    ("Bangla Bands & Indie", "Amar Kobita BAGDHARA"),
+    ("Pakistani & Coke Studio", "Bhool Murtaza Qizilbash"),
+    ("Hindi Romance & OSTs", "Khat Navjot Ahuja"),
+    ("Crossover", "The Weeknd Radio"),
 ]
 
 

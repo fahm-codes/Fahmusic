@@ -2,6 +2,7 @@ package com.fahmusic.app.data
 
 import android.text.Html
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,6 +17,24 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.util.concurrent.ConcurrentHashMap
 
 class YouTubeRepository {
+
+    private data class TasteShelf(
+        val title: String,
+        val artists: List<String>,
+        val seedQueries: List<String>,
+    )
+
+    private data class ArtistAffinity(
+        val artist: String,
+        val score: Double,
+    )
+
+    private data class ShelfCandidate(
+        val originalIndex: Int,
+        val shelf: TasteShelf,
+        val topArtist: ArtistAffinity?,
+        val score: Double,
+    )
 
     // ponytail: in-memory TTL cache for resolved streams; URLs expire naturally after ~20m.
     private val streamCache = ConcurrentHashMap<String, ResolvedStream>()
@@ -51,36 +70,173 @@ class YouTubeRepository {
         "Islamic" to 0xFF477D95L,
     )
 
-    private val homeQueries = listOf(
-        "Your top mixes" to "bangla hit songs audio",
-        "Jump back in" to "bangla band classic songs",
-        "New releases for you" to "latest new bangla songs",
-        "Recommended for today" to "popular bangla songs audio",
+    private val tasteShelves = listOf(
+        TasteShelf(
+            title = "Bangla Bands & Indie",
+            artists = listOf(
+                "BAGDHARA", "Odd Signature", "Shunno", "Highway", "Aftermath Bangladesh",
+                "Band Lalon", "Warfaze", "Shironamhin", "Ashes Bangladesh", "Level Five",
+                "AvoidRafa", "Anupam Roy", "Rupam Islam", "Lagnajita Chakraborty",
+                "Habib Wahid", "Minar Rahman", "Arnob", "Anweshaa", "Sanjoy",
+                "Pritom Hasan", "Shibu", "Shitom Ahmed", "Angel Noor",
+            ),
+            seedQueries = listOf(
+                "Amar Kobita BAGDHARA",
+                "Sritir Chera Pata Odd Signature",
+                "Pochish Bochhor BAGDHARA",
+                "Shotto BAGDHARA",
+                "Bangla Pop",
+                "Hot Hits Bangladesh",
+                "BAGDHARA Mix",
+                "BAGDHARA Radio",
+                "Band Lalon Radio",
+                "Odd Signature Radio",
+                "Highway Radio",
+                "Anupam Roy Radio",
+                "Habib Wahid Radio",
+                "This Is Highway",
+            ),
+        ),
+        TasteShelf(
+            title = "Pakistani & Coke Studio",
+            artists = listOf(
+                "Murtaza Qizilbash", "Samar Jafri", "Abdul Hannan", "Kaavish", "Maanu",
+                "Annural Khalid", "Ali Zafar", "Quratulain Balouch", "Bayaan", "Atif Aslam",
+                "Rahat Fateh Ali Khan", "Farhan Saeed", "Nusrat Fateh Ali Khan", "Shilpa Rao",
+                "Nabeel Shaukat", "Zain Zohaib", "aleemrk", "Nehaal Naseem", "The Rish",
+                "Ahmad Hassan", "Asim Azhar",
+            ),
+            seedQueries = listOf(
+                "Bhool Murtaza Qizilbash",
+                "Chalo Door Kahin Samar Jafri",
+                "Khasara Murtaza Qizilbash",
+                "Jhol Coke Studio",
+                "Coke Studio Season 10 Episode 03",
+                "Best of: Coke Studio",
+                "Murtaza Qizilbash Mix",
+                "Murtaza Qizilbash Radio",
+                "Samar Jafri Mix",
+                "Ahmad Hassan Mix",
+                "This Is Murtaza Qizilbash",
+                "This Is Ali Zafar",
+                "Punjabi Sauce",
+                "New Pakistani Pop",
+                "South Asian Sufi",
+            ),
+        ),
+        TasteShelf(
+            title = "Hindi Romance & OSTs",
+            artists = listOf(
+                "Pritam", "Vishal Mishra", "Arijit Singh", "Navjot Ahuja", "Vishal-Shekhar",
+                "Garvit-Priyansh", "Amaal Mallik", "Anuv Jain", "Faheem Abdullah",
+                "Ram Sampath", "Rekha Bhardwaj", "MYNK", "Havi",
+            ),
+            seedQueries = listOf(
+                "Khat Navjot Ahuja",
+                "Aankhein Garvit-Priyansh",
+                "Ek Naya Dil",
+                "Mera Yaara",
+                "Tu Mera Sukoon Hai",
+                "Ek Villain",
+                "Paap",
+                "Best of Romance: Atif Aslam",
+                "Romantic - Hindi radio station",
+                "Chai & Chill",
+                "Musafir Cafe Songs",
+            ),
+        ),
+        TasteShelf(
+            title = "Crossover",
+            artists = listOf("The Weeknd", "Ariana Grande", "Future", "Doja Cat"),
+            seedQueries = listOf(
+                "The Weeknd Radio",
+                "The Weeknd",
+                "Ariana Grande",
+                "Future",
+                "Doja Cat",
+            ),
+        ),
     )
 
-    suspend fun loadHomeSections(favoriteArtist: Track? = null): List<HomeSection> = coroutineScope {
-        val artistQueries = favoriteArtist?.takeIf { it.artist.isNotBlank() }?.let { track ->
-            listOf(
-                "More like ${track.artist}" to "${track.artist} similar songs",
-                "For fans of ${track.artist}" to "artists like ${track.artist} songs",
+    suspend fun loadHomeSections(
+        recentTracks: List<Track> = emptyList(),
+        likedTracks: List<Track> = emptyList(),
+        importedTracks: List<Track> = emptyList(),
+        playCountsByTrack: Map<String, Int> = emptyMap(),
+    ): List<HomeSection> = coroutineScope {
+        val candidates = tasteShelves.mapIndexed { index, shelf ->
+            val affinities = shelf.artists.mapNotNull { artist ->
+                artistAffinity(artist, recentTracks, likedTracks, importedTracks, playCountsByTrack)
+            }
+            ShelfCandidate(
+                originalIndex = index,
+                shelf = shelf,
+                topArtist = affinities.maxByOrNull { it.score },
+                score = affinities.sumOf { it.score },
             )
-        }.orEmpty()
-        (homeQueries + artistQueries).map { (label, query) ->
+        }.sortedWith(compareByDescending<ShelfCandidate> { it.score }.thenBy { it.originalIndex })
+        val dayIndex = (System.currentTimeMillis() / 86_400_000L).toInt()
+
+        candidates.map { candidate ->
+            val query = candidate.topArtist?.let { affinity ->
+                val artistSeeds = candidate.shelf.seedQueries.filter {
+                    it.contains(affinity.artist, ignoreCase = true)
+                }
+                if (artistSeeds.isEmpty()) {
+                    "${affinity.artist} songs"
+                } else {
+                    artistSeeds[Math.floorMod(dayIndex, artistSeeds.size)]
+                }
+            } ?: run {
+                val offset = dayIndex + candidate.originalIndex
+                candidate.shelf.seedQueries[Math.floorMod(offset, candidate.shelf.seedQueries.size)]
+            }
+
             async(Dispatchers.IO) {
-                val tracks = runCatching { searchTracks(query, 10) }.getOrDefault(emptyList())
+                val tracks = try {
+                    searchTracks(query, 10)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    emptyList()
+                }
                 HomeSection(
-                    title = label,
+                    title = candidate.shelf.title,
                     query = query,
                     tracks = tracks,
-                    headerArtistImageUrl = if (label.startsWith("More like ") || label.startsWith("For fans of ")) {
-                        favoriteArtist?.thumbnailUrl.orEmpty()
-                    } else {
-                        ""
-                    },
                 )
             }
         }.awaitAll().filter { it.tracks.isNotEmpty() }
     }
+
+    private fun artistAffinity(
+        artist: String,
+        recentTracks: List<Track>,
+        likedTracks: List<Track>,
+        importedTracks: List<Track>,
+        playCountsByTrack: Map<String, Int>,
+    ): ArtistAffinity? {
+        var score = 0.0
+        val recentCount = recentTracks.size.coerceAtLeast(1)
+        recentTracks.forEachIndexed { index, track ->
+            if (trackMatchesArtist(track, artist)) {
+                val recency = 2.5 * (recentCount - index).toDouble() / recentCount
+                val repeatWeight = (playCountsByTrack[track.id] ?: 0).coerceAtMost(10) * 0.4
+                score += recency + repeatWeight
+            }
+        }
+        likedTracks.filter { trackMatchesArtist(it, artist) }.forEach { track ->
+            val repeatWeight = (playCountsByTrack[track.id] ?: 0).coerceAtMost(10) * 0.4
+            score += 4.0 + repeatWeight
+        }
+        importedTracks.filter { trackMatchesArtist(it, artist) }.forEach { track ->
+            val repeatWeight = (playCountsByTrack[track.id] ?: 0).coerceAtMost(10) * 0.4
+            score += 2.0 + repeatWeight
+        }
+        return if (score > 0) ArtistAffinity(artist, score) else null
+    }
+
+    private fun trackMatchesArtist(track: Track, artist: String): Boolean =
+        "${track.artist} ${track.title} ${track.album}".contains(artist, ignoreCase = true)
 
     suspend fun loadAudiobooks(limit: Int = 16): List<Track> =
         runCatching { searchTracks("bangla audiobook golpo full audio", limit) }.getOrDefault(emptyList())
