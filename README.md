@@ -1,31 +1,71 @@
-# Fahmusic 🎵 (APK First — স্ট্যান্ডঅ্যালোন বাংলা মিউজিক ও বেতার)
+<p align="center">
+  <img src="frontend/logo-coral-sunset-full.png" alt="Fahmusic" width="190">
+</p>
 
-সম্পূর্ণ ফ্রি, **কোনো সার্ভার বা পিসি ছাড়াই** সরাসরি অ্যান্ড্রয়েড ফোনে চলা বাংলা মিউজিক ও বেতার অ্যাপ!
-**অরিজিনাল ডিজাইন:** Midnight Indigo + Warm Sunset Coral/Amber (`#FF6B4A → #FFB347`) — ভিনাইল ডিস্ক ও ফ্লোটিং গ্লাস ক্যাপসুল প্লেয়ার।
+<h1 align="center">Fahmusic</h1>
+
+<p align="center">
+  A standalone Bengali music and live radio app for Android, built with Kotlin and Jetpack Compose.
+</p>
+
+<p align="center">
+  <a href="https://github.com/fahm-codes/Fahmusic/releases/latest">
+    <img alt="Latest release" src="https://img.shields.io/github/v/release/fahm-codes/Fahmusic?display_name=tag&label=release">
+  </a>
+  <a href="https://github.com/fahm-codes/Fahmusic/actions/workflows/build-apk.yml">
+    <img alt="Android build" src="https://img.shields.io/github/actions/workflow/status/fahm-codes/Fahmusic/build-apk.yml?branch=main&label=android%20build">
+  </a>
+  <img alt="Platform: Android 7.0+" src="https://img.shields.io/badge/platform-Android%207.0%2B-3DDC84?logo=android&logoColor=white">
+  <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white">
+</p>
+
+<p align="center">
+  <a href="https://github.com/fahm-codes/Fahmusic/releases/latest/download/app-release.apk"><strong>Download latest APK</strong></a>
+  · <a href="https://github.com/fahm-codes/Fahmusic/releases">All releases</a>
+  · <a href="#features">Features</a>
+  · <a href="#installation">Installation</a>
+  · <a href="https://github.com/fahm-codes/Fahmusic/issues/new">Report a bug</a>
+</p>
 
 ---
 
-## APK-তে যা যা আছে (`android-app/`)
+Fahmusic is a free Android music player for Bengali music, radio, and personal libraries. Streaming requires an internet connection; playlists and downloaded audio are stored locally on the device.
 
-- **সার্ভার ছাড়াই YouTube সার্চ ও স্ট্রিমিং:** `NewPipeExtractor` সরাসরি ফোনের ভেতর থেকেই অডিও আনে
-- **ব্যাকগ্রাউন্ড প্লে ও লক-স্ক্রিন কন্ট্রোল:** `Media3 ExoPlayer` + `MediaSessionService` (স্ক্রিন বন্ধ থাকলেও গান বাজে)
-- **বেতার মোড:**
-  - *অটো-বেতার:* একটা গান শেষ হলে একই ধরনের পরের গান নিজে থেকেই চলবে
-  - *লাইভ বাংলা বেতার:* বাংলাদেশ বেতার, ঢাকা এফএম, বাংলা ক্লাসিক হিটস ও লোফাই স্ট্রিম
-- **অফলাইন ডাউনলোড:** অ্যাপের ভেতর অফলাইনে সেভ হয় + ফোনের `Music/Fahmusic` ফোল্ডারেও কপি থাকে
-- **প্লেলিস্ট, লাইক ও সম্প্রতি শোনা গান:** ফোনেই সেভ থাকে (লগইন ছাড়াই, শূন্য খরচে)
-- **সিঙ্ক করা লিরিক্স:** LRCLIB থেকে অটো-হাইলাইট লিরিক্স
-- **স্লিপ টাইমার, শাফেল, রিপিট ও কিউ**
+## Features
 
----
+- Search and stream audio with NewPipe Extractor.
+- Background playback and lock-screen controls with Media3.
+- Live radio stations, automatic radio, queue, shuffle, repeat, and sleep timer.
+- Local playlists, liked songs, and listening history.
+- Offline downloads and synced lyrics.
+- An in-app update prompt for compatible releases.
 
-## v1.1.0 release ও পরের in-app updates
+## Installation
 
-App version `1.1.0` (`versionCode 2`)। Branch push-এ তৈরি `app-debug.apk` শুধু পরীক্ষার জন্য; release install/update-এর জন্য স্থায়ী signing key দিয়ে তৈরি APK ব্যবহার করুন।
+1. Download the [latest Fahmusic APK](https://github.com/fahm-codes/Fahmusic/releases/latest/download/app-release.apk), or choose a version from [All releases](https://github.com/fahm-codes/Fahmusic/releases).
+2. Open the downloaded APK on your Android device and follow Android's install prompts. Android may ask you to allow APK installation from the app you used to download it.
 
-### একবার release keystore তৈরি
+### Updating from v1.0.0
 
-Windows PowerShell-এ চালান; command-টি keystore password চাইবে:
+The old v1.0.0 debug build and the v1.1.0 release APK use different signing keys, so Android cannot install v1.1.0 over that old build. Back up any data you need, uninstall v1.0.0 once, then install the release APK. The old build has no update checker.
+
+For v1.1.0 and later, install updates over the existing app when Android prompts you; do not uninstall first. Keeping the same signing key allows Android to preserve app data.
+
+## In-app updates
+
+Fahmusic checks GitHub Releases when the app starts while online. If a newer version is available, the app offers the APK download. Android still requires the user to confirm installation; updates are not installed silently.
+
+## Building from source
+
+Open `android-app/` in Android Studio and build the `app` target, or use the included Gradle build configuration with an installed Android SDK.
+
+GitHub Actions also builds a debug APK for pushes to `main`. Pushing a version tag such as `v1.2.0` runs the signed release build and attaches `app-release.apk` to a GitHub Release.
+
+## Publishing a release (maintainers)
+
+### Create and protect the signing key
+
+Create a keystore once on a trusted computer. Keep a secure backup and never commit or share the keystore or its passwords.
 
 ```powershell
 keytool -genkeypair -v -keystore "$HOME\fahmusic-release.jks" -alias fahmusic -keyalg RSA -keysize 2048 -validity 10000
@@ -33,31 +73,32 @@ $env:FAHMUSIC_KEYSTORE_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllByte
 Set-Clipboard -Value $env:FAHMUSIC_KEYSTORE_BASE64
 ```
 
-GitHub repository → **Settings → Secrets and variables → Actions**-এ এই secrets যোগ করুন:
+In the repository's **Settings → Secrets and variables → Actions**, add these repository secrets:
 
-- `FAHMUSIC_KEYSTORE_BASE64` — উপরের PowerShell variable-এর মান
-- `FAHMUSIC_KEYSTORE_PASSWORD` — keystore password
-- `FAHMUSIC_KEY_ALIAS` — `fahmusic`
-- `FAHMUSIC_KEY_PASSWORD` — key password
+| Secret | Value |
+| --- | --- |
+| `FAHMUSIC_KEYSTORE_BASE64` | Base64 value copied to the clipboard above |
+| `FAHMUSIC_KEYSTORE_PASSWORD` | Keystore password |
+| `FAHMUSIC_KEY_ALIAS` | `fahmusic` |
+| `FAHMUSIC_KEY_PASSWORD` | Key password; use the keystore password if you chose it when creating the key |
 
-Keystore-এর নিরাপদ backup রাখুন; `.jks`/`.keystore` ফাইল repository-তে commit করবেন না। এই একই key সব ভবিষ্যৎ release-এ লাগবে।
-প্রতিটি নতুন release-এ `android-app/app/build.gradle.kts`-এর `versionCode` বাড়ান এবং `versionName` আপডেট করুন; `applicationId` ও signing key অপরিবর্তিত রাখুন।
+Use the same keystore for every release. If the key is lost or replaced, users will not be able to install future APKs as in-place updates.
 
-### v1.1.0 release করা
+### Publish a tagged release
 
-Secrets যোগ করার পর:
+1. Increase `versionCode` and update `versionName` in `android-app/app/build.gradle.kts`. Keep the `applicationId` and signing key unchanged.
+2. Commit and push the changes to `main`.
+3. Create and push a matching version tag:
 
-```powershell
-git tag v1.1.0
-git push origin v1.1.0
-```
+   ```powershell
+   git tag v1.2.0
+   git push origin v1.2.0
+   ```
 
-Actions release-signed APK তৈরি করে GitHub Release-এ attach করবে। v1.0.0-এর debug signing key পাওয়া না গেলে, v1.0.0 একবার uninstall করে v1.1.0 install করতে হবে; সেই v1.0.0-এ update checker নেই, তাই সেটি in-app notification পাবে না। v1.1.0 এবং পরের compatible installs startup-এ নতুন release check করে in-app prompt দেখাবে। Update-এর সময় uninstall না করে Android installer-এর **Update** prompt-টি ব্যবহার করুন—app data তখনই বজায় থাকবে।
+4. Check the **Actions** tab. When the workflow succeeds, the signed APK is attached to the GitHub Release.
 
----
+## Repository layout
 
-## ফোল্ডার কাঠামো
-
-- `android-app/` — **মূল স্ট্যান্ডঅ্যালোন অ্যান্ড্রয়েড অ্যাপ (Kotlin + Jetpack Compose + NewPipeExtractor + Media3)**
-- `.github/workflows/build-apk.yml` — GitHub Actions স্বয়ংক্রিয় APK বিল্ড ও রিলিজ
-- `frontend/` ও `backend/` — ভবিষ্যতে ওয়েবসাইট সংস্করণ বানানোর জন্য সংরক্ষিত
+- `android-app/` — Native Android app (Kotlin, Jetpack Compose, Media3).
+- `.github/workflows/build-apk.yml` — Debug and signed release builds.
+- `frontend/` and `backend/` — Web preview and supporting backend.
