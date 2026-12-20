@@ -36,9 +36,9 @@ Fahmusic is a free Android music player for Bengali music, radio, and personal l
 - Search and stream audio with NewPipe Extractor.
 - Background playback and lock-screen controls with Media3.
 - Live radio stations, automatic radio, queue, shuffle, repeat, and sleep timer.
-- Local playlists, liked songs, and listening history.
+- Local playlists with custom covers and suggested song additions, liked songs, and listening history.
 - Offline downloads and synced lyrics.
-- An in-app update prompt for compatible releases.
+- Automatic and manual in-app update checks for compatible releases.
 
 ## Installation
 
@@ -53,7 +53,7 @@ For v1.1.0 and later, install updates over the existing app when Android prompts
 
 ## In-app updates
 
-Fahmusic checks GitHub Releases when the app starts while online. If a newer version is available, the app offers the APK download. Android still requires the user to confirm installation; updates are not installed silently.
+Fahmusic checks GitHub Releases when the app starts while online. You can also check manually from **Your updates**. If a newer version is available, the app offers the APK download. Android still requires the user to confirm installation; updates are not installed silently.
 
 ## Building from source
 
@@ -81,6 +81,8 @@ In the repository's **Settings → Secrets and variables → Actions**, add thes
 | `FAHMUSIC_KEYSTORE_PASSWORD` | Keystore password |
 | `FAHMUSIC_KEY_ALIAS` | `fahmusic` |
 | `FAHMUSIC_KEY_PASSWORD` | Key password; use the keystore password if you chose it when creating the key |
+
+Never put the keystore file, its Base64 contents, or any secret values or passwords in this README, source code, issues, or commits. Enter the real values only in GitHub Actions Secrets.
 
 Use the same keystore for every release. If the key is lost or replaced, users will not be able to install future APKs as in-place updates.
 

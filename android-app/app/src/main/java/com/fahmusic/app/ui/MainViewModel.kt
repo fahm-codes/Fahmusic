@@ -40,6 +40,7 @@ import com.fahmusic.app.data.YouTubeRepository
 import com.fahmusic.app.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +48,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import kotlin.random.Random
 
 data class UiState(
@@ -75,6 +78,10 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val availableUpdate: AppUpdateInfo? = null,
     val updateCheckError: String? = null,
+    val isCheckingForUpdates: Boolean = false,
+    val playlistSongQuery: String = "",
+    val playlistSongSuggestions: List<Track> = emptyList(),
+    val isLoadingPlaylistSongSuggestions: Boolean = false,
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = -1,
     val currentTrack: Track? = null,
@@ -130,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var updateCheckJob: Job? = null
+    private var playlistSuggestionJob: Job? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var progressJob: Job? = null
@@ -185,18 +193,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         checkForUpdates()
     }
 
-    fun checkForUpdates() {
-        if (!_state.value.isOnline || updateCheckJob?.isActive == true) return
+    fun checkForUpdates(showResult: Boolean = false) {
+        if (!isNetworkAvailable()) {
+            if (showResult) showMessage("Connect to the internet to check for updates.")
+            return
+        }
+        if (updateCheckJob?.isActive == true) return
         updateCheckJob = viewModelScope.launch {
-            _state.update { it.copy(updateCheckError = null) }
+            _state.update { it.copy(updateCheckError = null, isCheckingForUpdates = true) }
             try {
                 val update = updateRepository.findUpdate(BuildConfig.VERSION_NAME)
                 _state.update { it.copy(availableUpdate = update, updateCheckError = null) }
+                if (showResult && update == null) showMessage("You're using the latest version.")
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 _state.update {
                     it.copy(updateCheckError = error.message ?: "Could not check for updates.")
                 }
+            } finally {
+                _state.update { it.copy(isCheckingForUpdates = false) }
             }
         }
     }
@@ -861,6 +876,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             store.savePlaylists(updated)
             st.copy(playlists = updated)
         }
+    }
+
+    fun updatePlaylistCover(playlistId: String, imageUri: Uri) {
+        viewModelScope.launch {
+            try {
+                val coverUrl = withContext(Dispatchers.IO) {
+                    val context = getApplication<Application>()
+                    val directory = File(context.filesDir, "fahmusic_store/playlist_covers")
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        throw IOException("Could not create playlist cover storage.")
+                    }
+                    val safeId = playlistId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val extension = when (context.contentResolver.getType(imageUri)) {
+                        "image/png" -> "png"
+                        "image/webp" -> "webp"
+                        "image/gif" -> "gif"
+                        else -> "jpg"
+                    }
+                    val fileName = "${safeId}_${System.currentTimeMillis()}.$extension"
+                    val destination = File(directory, fileName)
+                    val temporary = File(directory, "$fileName.tmp")
+                    val source = context.contentResolver.openInputStream(imageUri)
+                        ?: throw IOException("Could not read the selected image.")
+                    try {
+                        source.use { input -> temporary.outputStream().use { output -> input.copyTo(output) } }
+                        if (!temporary.renameTo(destination)) {
+                            throw IOException("Could not save the selected playlist cover.")
+                        }
+                    } finally {
+                        if (temporary.exists()) temporary.delete()
+                    }
+                    Uri.fromFile(destination).toString()
+                }
+
+                var found = false
+                _state.update { current ->
+                    val updated = current.playlists.map { playlist ->
+                        if (playlist.id == playlistId) playlist.copy(coverUrl = coverUrl) else playlist
+                    }
+                    found = updated.any { it.id == playlistId }
+                    if (found) {
+                        store.savePlaylists(updated)
+                        current.copy(playlists = updated)
+                    } else {
+                        current
+                    }
+                }
+                showMessage(if (found) "Playlist cover updated." else "This playlist no longer exists.")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                showMessage("Could not update playlist cover. Try another image.")
+            }
+        }
+    }
+
+    fun openPlaylistSongSuggestions(playlistId: String) {
+        playlistSuggestionJob?.cancel()
+        val suggestions = localPlaylistSongSuggestions(playlistId, "")
+        _state.update {
+            it.copy(
+                playlistSongQuery = "",
+                playlistSongSuggestions = suggestions,
+                isLoadingPlaylistSongSuggestions = false,
+            )
+        }
+    }
+
+    fun updatePlaylistSongQuery(playlistId: String, query: String) {
+        playlistSuggestionJob?.cancel()
+        val clean = query.trim()
+        val online = isNetworkAvailable()
+        val localSuggestions = localPlaylistSongSuggestions(playlistId, clean)
+        _state.update {
+            it.copy(
+                playlistSongQuery = query,
+                playlistSongSuggestions = localSuggestions,
+                isLoadingPlaylistSongSuggestions = clean.length >= 2 && online,
+            )
+        }
+        if (clean.length < 2 || !online) return
+
+        playlistSuggestionJob = viewModelScope.launch {
+            delay(350)
+            try {
+                val tracks = repo.searchTracks(clean, 20)
+                if (_state.value.playlistSongQuery != query) return@launch
+                val existingIds = _state.value.playlists
+                    .find { it.id == playlistId }
+                    ?.tracks
+                    ?.map { it.id }
+                    ?.toSet()
+                    .orEmpty()
+                _state.update {
+                    it.copy(
+                        playlistSongSuggestions = tracks
+                            .filterNot { track -> track.isLiveRadio || track.id in existingIds }
+                            .distinctBy { track -> track.id },
+                        isLoadingPlaylistSongSuggestions = false,
+                    )
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (_state.value.playlistSongQuery == query) {
+                    _state.update { it.copy(isLoadingPlaylistSongSuggestions = false) }
+                    showMessage("Could not load song suggestions. Check your connection.")
+                }
+            }
+        }
+    }
+
+    fun addSuggestedTrackToPlaylist(playlistId: String, track: Track) {
+        addTrackToPlaylist(playlistId, track)
+        _state.update {
+            it.copy(playlistSongSuggestions = it.playlistSongSuggestions.filterNot { suggestion -> suggestion.id == track.id })
+        }
+    }
+
+    fun closePlaylistSongSuggestions() {
+        playlistSuggestionJob?.cancel()
+        playlistSuggestionJob = null
+        _state.update {
+            it.copy(
+                playlistSongQuery = "",
+                playlistSongSuggestions = emptyList(),
+                isLoadingPlaylistSongSuggestions = false,
+            )
+        }
+    }
+
+    private fun localPlaylistSongSuggestions(playlistId: String, query: String): List<Track> {
+        val current = _state.value
+        val existingIds = current.playlists
+            .find { it.id == playlistId }
+            ?.tracks
+            ?.map { it.id }
+            ?.toSet()
+            .orEmpty()
+        return (current.recent + current.liked + current.offline + current.cached + current.homeSections.flatMap { it.tracks })
+            .distinctBy { it.id }
+            .filterNot { it.isLiveRadio || it.id in existingIds }
+            .filter { query.isBlank() || "${it.title} ${it.artist}".contains(query, ignoreCase = true) }
+            .take(12)
     }
 
     fun deletePlaylist(playlistId: String) {

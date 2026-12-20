@@ -9,6 +9,8 @@ import android.graphics.Typeface
 import android.graphics.Canvas as AndroidCanvas
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image as PlaylistCoverIcon
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MenuBook
@@ -130,6 +133,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.fahmusic.app.BuildConfig
 import com.fahmusic.app.R
 import com.fahmusic.app.data.AppTab
 import com.fahmusic.app.data.AppTheme
@@ -158,14 +162,22 @@ fun FahmusicRoot(vm: MainViewModel) {
     var createDialogKind by remember { mutableStateOf<PlaylistKind?>(null) }
     var trackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
+    var playlistForCoverChange by remember { mutableStateOf<String?>(null) }
+    var playlistForAddingSongs by remember { mutableStateOf<String?>(null) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showImportPlaylistDialog by remember { mutableStateOf(false) }
     var importSubmitted by remember { mutableStateOf(false) }
+    val playlistCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val playlistId = playlistForCoverChange
+        playlistForCoverChange = null
+        if (uri != null && playlistId != null) vm.updatePlaylistCover(playlistId, uri)
+    }
 
     val hasBackTarget = showSleepDialog ||
         showImportPlaylistDialog ||
         createDialogKind != null ||
         playlistToRename != null ||
+        playlistForAddingSongs != null ||
         trackForPlaylist != null ||
         state.showNowPlayingSheet ||
         state.showCreateSheet ||
@@ -183,6 +195,10 @@ fun FahmusicRoot(vm: MainViewModel) {
             }
             createDialogKind != null -> createDialogKind = null
             playlistToRename != null -> playlistToRename = null
+            playlistForAddingSongs != null -> {
+                playlistForAddingSongs = null
+                vm.closePlaylistSongSuggestions()
+            }
             trackForPlaylist != null -> trackForPlaylist = null
             state.showNowPlayingSheet -> vm.showNowPlaying(false)
             state.showCreateSheet -> vm.setCreateSheet(false)
@@ -265,7 +281,9 @@ fun FahmusicRoot(vm: MainViewModel) {
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
                     )
                     state.overlayPage == OverlayPage.UPDATES -> UpdatesScreen(
+                        state = state,
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
+                        onCheckForUpdates = { vm.checkForUpdates(showResult = true) },
                     )
                     state.overlayPage == OverlayPage.MESSAGES -> MessagesScreen(
                         state = state,
@@ -321,6 +339,14 @@ fun FahmusicRoot(vm: MainViewModel) {
                         onOpenPlaylist = { vm.openPlaylist(it) },
                         onCreateClick = { vm.setCreateSheet(true) },
                         onRenamePlaylist = { playlistToRename = it },
+                        onChangePlaylistCover = { playlistId ->
+                            playlistForCoverChange = playlistId
+                            playlistCoverPicker.launch("image/*")
+                        },
+                        onAddSongs = { playlistId ->
+                            playlistForAddingSongs = playlistId
+                            vm.openPlaylistSongSuggestions(playlistId)
+                        },
                         onDeletePlaylist = { vm.deletePlaylist(it) },
                         onRemoveFromPlaylist = { plId, tId -> vm.removeTrackFromPlaylist(plId, tId) },
                         onPlayList = { list, idx -> vm.playFromList(list, idx) },
@@ -531,6 +557,25 @@ fun FahmusicRoot(vm: MainViewModel) {
                 trackForPlaylist = null
             },
         )
+    }
+
+    playlistForAddingSongs?.let { playlistId ->
+        val playlist = state.playlists.find { it.id == playlistId }
+        if (playlist != null) {
+            AddSongsDialog(
+                playlistName = playlist.name,
+                query = state.playlistSongQuery,
+                suggestions = state.playlistSongSuggestions,
+                loading = state.isLoadingPlaylistSongSuggestions,
+                isOnline = state.isOnline,
+                onQueryChange = { vm.updatePlaylistSongQuery(playlistId, it) },
+                onAdd = { vm.addSuggestedTrackToPlaylist(playlistId, it) },
+                onDismiss = {
+                    playlistForAddingSongs = null
+                    vm.closePlaylistSongSuggestions()
+                },
+            )
+        }
     }
 
     if (showSleepDialog) {
@@ -1228,6 +1273,8 @@ private fun LibraryScreen(
     onOpenPlaylist: (String?) -> Unit,
     onCreateClick: () -> Unit,
     onRenamePlaylist: (Playlist) -> Unit,
+    onChangePlaylistCover: (String) -> Unit,
+    onAddSongs: (String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, String) -> Unit,
     onPlayList: (List<Track>, Int) -> Unit,
@@ -1248,13 +1295,23 @@ private fun LibraryScreen(
                 IconButton(onClick = { onRenamePlaylist(openedPlaylist) }) { Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = SpotifyColors.Muted) }
                 IconButton(onClick = { onDeletePlaylist(openedPlaylist.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = SpotifyColors.Muted) }
             }
-            Box(modifier = Modifier.size(180.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(6.dp)).background(SpotifyColors.Elevated)) {
+            Box(
+                modifier = Modifier.size(180.dp).align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(6.dp)).background(SpotifyColors.Elevated),
+            ) {
                 AsyncImage(
                     model = openedPlaylist.coverUrl.ifBlank { openedPlaylist.tracks.firstOrNull()?.thumbnailUrl.orEmpty() },
                     contentDescription = openedPlaylist.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+                IconButton(
+                    onClick = { onChangePlaylistCover(openedPlaylist.id) },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .clip(CircleShape).background(Color.Black.copy(alpha = 0.72f)),
+                ) {
+                    Icon(PlaylistCoverIcon, contentDescription = "Change playlist cover", tint = Color.White)
+                }
             }
             Spacer(Modifier.height(14.dp))
             Text(openedPlaylist.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -1267,15 +1324,26 @@ private fun LibraryScreen(
             }
             Text(meta, fontSize = 13.sp, color = SpotifyColors.Muted)
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = { onPlayShuffle(visibleTracks) }) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffle) SpotifyColors.Green else SpotifyColors.Muted, modifier = Modifier.size(26.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(onClick = { onAddSongs(openedPlaylist.id) }) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = SpotifyColors.Green)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add songs", color = SpotifyColors.Green, fontWeight = FontWeight.SemiBold)
                 }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyColors.Green).clickable { if (visibleTracks.isNotEmpty()) onPlayList(visibleTracks, 0) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(30.dp)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onPlayShuffle(visibleTracks) }) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffle) SpotifyColors.Green else SpotifyColors.Muted, modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyColors.Green).clickable { if (visibleTracks.isNotEmpty()) onPlayList(visibleTracks, 0) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(30.dp)) }
+                }
             }
             Spacer(Modifier.height(12.dp))
             LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1358,17 +1426,42 @@ private fun StatsScreen(state: UiState, onBack: () -> Unit) {
 }
 
 @Composable
-private fun UpdatesScreen(onBack: () -> Unit) {
+private fun UpdatesScreen(
+    state: UiState,
+    onBack: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+) {
     val notes = listOf(
-        Triple("NEW", "Fahmusic v1.0 is live", "Free ad-less YouTube streaming, Live Radio, Audiobooks, Wrapped, Collaborative Playlists, Blend, lyrics & offline downloads."),
+        Triple("NEW", "Fahmusic v1.1.2 is here", "Customize playlist covers, add songs from live suggestions, and check for updates from this page."),
         Triple("AUDIOBOOKS", "Audiobooks tab added", "Open Home → Audiobooks for Bangla & English audio stories."),
         Triple("WRAPPED", "Your Wrapped is ready", "See your top tracks, top artists and total minutes inside Home → Wrapped."),
     )
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Your updates", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                    Text("Your updates", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+                Text("Installed version ${BuildConfig.VERSION_NAME}", color = SpotifyColors.Muted, fontSize = 13.sp)
+                Button(
+                    onClick = onCheckForUpdates,
+                    enabled = !state.isCheckingForUpdates,
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                ) {
+                    if (state.isCheckingForUpdates) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking…", color = Color.Black, fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.Black)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check for updates", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (!state.isOnline) {
+                    Text("Connect to the internet to check for a newer release.", color = SpotifyColors.Muted, fontSize = 13.sp)
+                }
             }
         }
         items(notes) { (tag, title, body) ->
@@ -2061,6 +2154,88 @@ private fun AddToPlaylistDialog(playlists: List<Playlist>, onDismiss: () -> Unit
             }
         },
         actions = { TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Muted) } },
+    )
+}
+
+@Composable
+private fun AddSongsDialog(
+    playlistName: String,
+    query: String,
+    suggestions: List<Track>,
+    loading: Boolean,
+    isOnline: Boolean,
+    onQueryChange: (String) -> Unit,
+    onAdd: (Track) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    FrostedDialog(
+        title = "Add songs",
+        onDismiss = onDismiss,
+        content = {
+            Column(
+                modifier = Modifier.heightIn(max = 470.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Add tracks to $playlistName. Suggestions update as you type.", color = SpotifyColors.Muted, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text("Type a song or artist…", color = SpotifyColors.Muted) },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (loading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyColors.Green)
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpotifyColors.Green,
+                        unfocusedBorderColor = SpotifyColors.Muted,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (suggestions.isEmpty() && !loading) {
+                    val emptyMessage = when {
+                        query.isBlank() -> "Play or like a few songs to get personal suggestions, or start typing."
+                        !isOnline -> "No matching local songs. Connect to the internet for more suggestions."
+                        query.trim().length < 2 -> "Type at least two characters to get suggestions."
+                        else -> "No song suggestions found."
+                    }
+                    Text(emptyMessage, color = SpotifyColors.Muted, fontSize = 13.sp)
+                }
+                LazyColumn(
+                    modifier = Modifier.heightIn(min = 80.dp, max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(suggestions, key = { it.id }) { track ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF181818)).padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AsyncImage(
+                                model = track.thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(6.dp)),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = SpotifyColors.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { onAdd(track) }) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add ${track.title}", tint = SpotifyColors.Green)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Done", color = SpotifyColors.Green) }
+        },
     )
 }
 
