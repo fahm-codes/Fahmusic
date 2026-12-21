@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A standalone Bengali music and live radio app for Android, built with Kotlin and Jetpack Compose.
+  A standalone music platform and live radio app for Android, built with Kotlin and Jetpack Compose.
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 ---
 
-- Built by **FahmCodes / Md Fahmid Hasan Sunny** · `v1.1.4`
+- Built by **FahmCodes / Md Fahmid Hasan Sunny** · `v1.1.5`
 - Private in-app offline storage (no public file manager clutter).
 - In-app APK updater with automatic cleanup of old APK files after install.
 - Report & Feedback directly to GitHub Issues (plus 3x Shake-to-Report on Android).
