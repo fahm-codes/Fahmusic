@@ -15,6 +15,9 @@
   </a>
   <img alt="Platform: Android 7.0+" src="https://img.shields.io/badge/platform-Android%207.0%2B-3DDC84?logo=android&logoColor=white">
   <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white">
+  <a href="LICENSE">
+    <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
+  </a>
 </p>
 
 <p align="center">
@@ -27,23 +30,24 @@
 
 ---
 
-- Built by **FahmCodes / Md Fahmid Hasan Sunny** · `v1.1.5`
-- Private in-app offline storage (no public file manager clutter).
-- In-app APK updater with automatic cleanup of old APK files after install.
-- Report & Feedback directly to GitHub Issues (plus 3x Shake-to-Report on Android).
-- Global Region & Age profile, Dark/Light mode, custom matte black splash screen (~0.9s), YouTube Data API v3 `videoCategoryId=10` filtering & negative keywords (`cover`, `live`, `acoustic`).
+- Built by **FahmCodes / Md Fahmid Hasan Sunny** · `v1.1.8`
+- **SimpMusic-style YouTube Music InnerTube** search (`SONGS` / `ALBUMS` / `ARTISTS`), official Artist Profile discography, and full-length seekable audio streams (`VISIONOS` + verified `visitorData`, NewPipe Extractor fallback).
+- **Audio Clarity Optimization:** Strictly prefers highest-bitrate **Opus (`itag=251`)** → **AAC (`itag=140`)**, clean `USAGE_MEDIA` / `AUDIO_CONTENT_TYPE_MUSIC` stereo output, optional **Volume Normalization (Off by default)**, and active codec/bitrate display.
+- **Spotify-Style Song Credits & Synced Lyrics:** Credits sheet (YouTube Music + MusicBrainz fallback, locally cached), live 1-line synced lyric under album art (LTR/RTL safe), duration-matched LRCLIB sync with `-0.5s`/`+0.5s` nudge, and **Instagram Story Share card**.
+- Private in-app offline storage (no public file manager clutter), in-app APK updater with old APK cleanup, and 3x Shake-to-Report GitHub Issues.
+- 4 switchable Liquid Glass themes (Coral Sunset default, Electric Indigo, Sunset Amber, Cobalt Tangerine) with Dark/Light mode and Region & Age profile.
 
 ---
 
-Fahmusic is a free Android music player for global and Bengali music, radio, and personal libraries. Streaming requires an internet connection; playlists and downloaded audio are stored privately on the device.
+Fahmusic is a free Android music player for global and Bengali music, auto-generated radio, and personal libraries. Streaming requires an internet connection; playlists, credits/lyrics caches, and downloaded audio are stored privately on the device.
 
 ## Features
 
-- Search and stream audio with NewPipe Extractor.
-- Background playback and lock-screen controls with Media3.
-- Live radio stations, automatic radio, queue, shuffle, repeat, and sleep timer.
-- Local playlists with custom covers and suggested song additions, liked songs, and listening history.
-- Offline downloads and synced lyrics.
+- Original-only YouTube Music InnerTube search, official **Artist Profile** (`All Songs`, `Albums`, `Singles`, `Start Radio`), and expanded Home/Radio suggestions.
+- High-clarity background playback and lock-screen controls with Media3 ExoPlayer (Opus `itag=251` priority, optional Volume Normalization).
+- Auto-generated **Song Radio**, **Artist Radio**, endless Up Next queue, shuffle, repeat, and sleep timer.
+- **Wrapped 2026** animated dashboard & story summary, local playlists with custom covers, liked songs, and listening history.
+- Private offline downloads, live 1-line & full **Synced Lyrics** (duration-matched LRCLIB + manual offset nudge), **Song Credits** sheet (InnerTube + MusicBrainz), and **Instagram Story Share**.
 - Automatic and manual in-app update checks for compatible releases.
 
 ## Installation
@@ -94,7 +98,7 @@ Use the same keystore for every release. If the key is lost or replaced, users w
 
 ### Publish a tagged release
 
-1. Increase `versionCode` and update `versionName` in `android-app/app/build.gradle.kts`. Keep the `applicationId` and signing key unchanged.
+1. Increase `versionCode` and update `versionName` in `android-app/app/build.gradle.kts`, and update the version and feature notes in `README.md` (plus `backend/main.py`, `frontend/index.html`, `frontend/preview.html`, and `frontend/app.js`). Keep the `applicationId` and signing key unchanged.
 2. Commit and push the changes to `main`.
 3. Create and push a matching version tag:
 
@@ -110,3 +114,7 @@ Use the same keystore for every release. If the key is lost or replaced, users w
 - `android-app/` — Native Android app (Kotlin, Jetpack Compose, Media3).
 - `.github/workflows/build-apk.yml` — Debug and signed release builds.
 - `frontend/` and `backend/` — Web preview and supporting backend.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Md Fahmid Hasan Sunny (`fahm-codes`).
