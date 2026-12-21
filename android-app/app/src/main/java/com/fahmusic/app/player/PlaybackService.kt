@@ -2,9 +2,11 @@ package com.fahmusic.app.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.audiofx.LoudnessEnhancer
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -17,10 +19,53 @@ import com.fahmusic.app.data.InnerTubeClient
 
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var exoPlayer: ExoPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var attachedAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+
+    companion object {
+        private const val NORMALIZATION_GAIN_MB = 250 // gentle +2.5 dB when user opts in
+        @Volatile
+        private var instance: PlaybackService? = null
+        @Volatile
+        private var normalizationEnabled: Boolean = false
+
+        fun setVolumeNormalization(enabled: Boolean) {
+            normalizationEnabled = enabled
+            instance?.applyNormalization()
+        }
+    }
+
+    private fun applyNormalization() {
+        val sessionId = exoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+        if (!normalizationEnabled) {
+            runCatching { loudnessEnhancer?.enabled = false }
+            return
+        }
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        if (loudnessEnhancer == null || attachedAudioSessionId != sessionId) {
+            releaseLoudnessEnhancer()
+            loudnessEnhancer = runCatching {
+                LoudnessEnhancer(sessionId).apply {
+                    setTargetGain(NORMALIZATION_GAIN_MB)
+                }
+            }.getOrNull()
+            attachedAudioSessionId = sessionId
+        }
+        runCatching { loudnessEnhancer?.enabled = true }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
+        attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        // High-clarity music output: no speech processing, no downmix, no forced normalization.
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -36,6 +81,13 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                applyNormalization()
+            }
+        })
+        exoPlayer = player
 
         val sessionIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
@@ -61,10 +113,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
+        releaseLoudnessEnhancer()
         mediaSession?.run {
             player.release()
             release()
         }
+        exoPlayer = null
         mediaSession = null
         super.onDestroy()
     }

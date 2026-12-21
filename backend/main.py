@@ -42,7 +42,7 @@ HOME_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TTL_SECONDS = 1800
 HOME_TTL_SECONDS = 6 * 3600
 
-app = FastAPI(title="Fahmusic API", version="1.1.7")
+app = FastAPI(title="Fahmusic API", version="1.1.8")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -603,10 +603,12 @@ def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[s
             continue
         formats.sort(
             key=lambda f: (
-                3 if "audio/mp4" in str(f.get("mimeType") or "").lower()
-                else 2 if "webm" in str(f.get("mimeType") or "").lower()
+                5 if int(f.get("itag") or 0) == 251
+                else 4 if int(f.get("itag") or 0) == 140
+                else 3 if ("opus" in str(f.get("mimeType") or "").lower() or "webm" in str(f.get("mimeType") or "").lower())
+                else 2 if "audio/mp4" in str(f.get("mimeType") or "").lower()
                 else 1,
-                int(f.get("bitrate") or 0),
+                max(int(f.get("averageBitrate") or 0), int(f.get("bitrate") or 0)),
             ),
             reverse=True,
         )
@@ -622,6 +624,11 @@ def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[s
     if not root or not best:
         return None
     raw_mime = str(best.get("mimeType") or "audio/mp4").split(";")[0].strip()
+    full_mime = str(best.get("mimeType") or "").lower()
+    itag = int(best.get("itag") or 0)
+    kbps = max(int(best.get("averageBitrate") or 0), int(best.get("bitrate") or 0)) // 1000
+    codec_name = "Opus" if (itag == 251 or "webm" in raw_mime or "opus" in full_mime) else "AAC" if (itag == 140 or "mp4" in raw_mime) else "Audio"
+    codec_label = f"{codec_name} • ~{kbps} kbps" if kbps > 0 else codec_name
     ext = "webm" if "webm" in raw_mime else "mp3" if "mpeg" in raw_mime else "m4a"
     details = root.get("videoDetails") or {}
     return {
@@ -633,6 +640,8 @@ def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[s
         "stream_url": str(best["url"]),
         "ext": ext,
         "content_type": raw_mime,
+        "bitrate_kbps": kbps,
+        "codec_label": codec_label,
         "headers": {"User-Agent": VISIONOS_USER_AGENT},
     }
 
@@ -837,7 +846,7 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Fahmusic",
-        "version": "1.1.7",
+        "version": "1.1.8",
         "yt_dlp": yt_dlp.version.__version__,
         "youtube_api_enabled": bool(os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()),
     }
@@ -961,7 +970,7 @@ async def home(
 
     sections = await asyncio.gather(*(load_section(t, q) for t, q in all_defs))
     payload = {
-        "version": "1.1.7",
+        "version": "1.1.8",
         "region": reg,
         "radio_mode": "auto",
         "sections": [s for s in sections if s["tracks"]],
@@ -1291,46 +1300,55 @@ async def download(
 async def lyrics(
     title: str = Query(..., min_length=1, max_length=200),
     artist: str = Query("", max_length=150),
+    duration: float = Query(0, ge=0, le=3600),
 ) -> JSONResponse:
     clean_title = _clean_lyrics_query(title)
     clean_artist = _clean_lyrics_query(artist)
-    params = {"track_name": clean_title}
+    params: dict[str, Any] = {"track_name": clean_title}
     if clean_artist and clean_artist != "অজানা শিল্পী":
         params["artist_name"] = clean_artist
+    exact_params = dict(params)
+    if duration > 0:
+        exact_params["duration"] = int(round(duration))
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
             best = None
-            # 1. Exact match via LRCLIB /api/get (free, no auth)
+            # 1. Exact match via LRCLIB /api/get (with duration when known for tight sync!)
             if clean_artist and clean_artist != "অজানা শিল্পী":
                 exact = await client.get(
                     "https://lrclib.net/api/get",
-                    params=params,
-                    headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
+                    params=exact_params,
+                    headers={"User-Agent": "Fahmusic/1.1.8 (https://github.com/fahm-codes/Fahmusic)"},
                 )
                 if exact.status_code == 200:
                     data = exact.json()
                     if data.get("syncedLyrics") or data.get("plainLyrics"):
                         best = data
-            # 2. Fallback to /api/search if exact lookup misses
+            # 2. Fallback to /api/search, picking closest duration with syncedLyrics preferred
             if not best:
                 resp = await client.get(
                     "https://lrclib.net/api/search",
                     params=params,
-                    headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
+                    headers={"User-Agent": "Fahmusic/1.1.8 (https://github.com/fahm-codes/Fahmusic)"},
                 )
                 items = resp.json() if resp.status_code == 200 else []
                 if not items:
                     resp = await client.get(
                         "https://lrclib.net/api/search",
                         params={"q": clean_title},
-                        headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
+                        headers={"User-Agent": "Fahmusic/1.1.8 (https://github.com/fahm-codes/Fahmusic)"},
                     )
                     items = resp.json() if resp.status_code == 200 else []
-                best = next(
-                    (i for i in items if i.get("syncedLyrics") or i.get("plainLyrics")),
-                    None,
-                )
+                candidates = [i for i in items if i.get("syncedLyrics") or i.get("plainLyrics")]
+                if candidates:
+                    candidates.sort(
+                        key=lambda i: (
+                            0 if i.get("syncedLyrics") else 1,
+                            abs(float(i.get("duration") or 0) - duration) if duration > 0 else 0.0,
+                        )
+                    )
+                    best = candidates[0]
         except Exception:
             return JSONResponse({"found": False, "plainLyrics": "", "syncedLyrics": ""})
 
@@ -1341,10 +1359,137 @@ async def lyrics(
             "found": True,
             "trackName": best.get("trackName") or clean_title,
             "artistName": best.get("artistName") or clean_artist,
+            "duration": best.get("duration") or 0,
             "syncedLyrics": best.get("syncedLyrics") or "",
             "plainLyrics": best.get("plainLyrics") or "",
         }
     )
+
+
+_credits_cache: dict[str, dict[str, Any]] = {}
+
+
+def _parse_description_credits(desc: str, fallback_artist: str = "", fallback_album: str = "", fallback_date: str = "") -> dict[str, Any]:
+    performed: list[str] = []
+    written: list[str] = []
+    produced: list[str] = []
+    album = fallback_album.strip()
+    release_date = fallback_date.strip()
+    label = ""
+    provider = ""
+
+    def _add_unique(target: list[str], name: str) -> None:
+        clean = re.sub(r"\s*-\s*Topic$", "", name, flags=re.IGNORECASE).strip()
+        if clean and clean.lower() != "unknown artist" and clean not in target:
+            target.append(clean)
+
+    lines = [l.strip() for l in (desc or "").splitlines() if l.strip()]
+    is_topic = any(l.lower().startswith("provided to youtube by ") for l in lines)
+    for i, line in enumerate(lines):
+        ll = line.lower()
+        if ll.startswith("provided to youtube by "):
+            provider = line.split("by ", 1)[-1].strip()
+        elif ll.startswith("released on:"):
+            d = line.split(":", 1)[-1].strip()
+            if d:
+                release_date = d
+        elif line.startswith(("℗", "©")):
+            if not label:
+                label = line
+        elif is_topic and " · " in line and not performed:
+            parts = [p.strip() for p in line.split(" · ") if p.strip()]
+            if len(parts) >= 2:
+                for p in parts[1:]:
+                    _add_unique(performed, p)
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                if nxt and not nxt.startswith(("℗", "©")) and ":" not in nxt and not nxt.lower().startswith("auto-generated"):
+                    album = nxt
+        elif ":" in line and not ll.startswith(("http", "released on:")):
+            role, names_raw = [x.strip() for x in line.split(":", 1)]
+            rl = role.lower()
+            if names_raw and len(names_raw) < 180:
+                names = [n.strip() for n in re.split(r"[,/&]", names_raw) if 2 <= len(n.strip()) <= 60]
+                if "producer" in rl or "produced by" in rl:
+                    for n in names:
+                        _add_unique(produced, n)
+                if any(k in rl for k in ("composer", "lyricist", "writer", "written by", "songwriter")) or rl == "lyrics":
+                    for n in names:
+                        _add_unique(written, n)
+                if any(k in rl for k in ("performer", "vocals", "vocalist", "artist")):
+                    for n in names:
+                        _add_unique(performed, n)
+    if not performed and fallback_artist:
+        _add_unique(performed, fallback_artist)
+    final_label = label or provider
+    source = "YouTube Music" if is_topic else ("YouTube" if final_label else "")
+    return {
+        "performed_by": performed,
+        "written_by": written,
+        "produced_by": produced,
+        "album": album,
+        "release_date": release_date,
+        "label": final_label,
+        "source": source,
+    }
+
+
+def _fetch_credits_sync(video_id: str, title: str = "", artist: str = "", region: str = "BD") -> dict[str, Any]:
+    if video_id in _credits_cache:
+        return _credits_cache[video_id]
+    vd = _get_visionos_visitor_data(region)
+    root = _ytm_post(
+        "player",
+        {"context": _ytm_context(region, visionos_player=True, visitor_data=vd), "videoId": video_id, "contentCheckOk": True, "racyCheckOk": True},
+        visionos_player=True,
+        visitor_data=vd,
+    ) if vd else None
+    det = (root or {}).get("videoDetails") or {}
+    author = re.sub(r"\s*-\s*Topic$", "", str(det.get("author") or artist or ""), flags=re.IGNORECASE).strip()
+    desc = str(det.get("shortDescription") or "")
+    mf_date = str((((root or {}).get("microformat") or {}).get("playerMicroformatRenderer") or {}).get("publishDate") or "")
+    fmts = [
+        f for f in (((root or {}).get("streamingData") or {}).get("adaptiveFormats") or [])
+        if isinstance(f, dict) and str(f.get("mimeType") or "").startswith("audio/") and f.get("url")
+    ]
+    audio_quality = ""
+    if fmts:
+        fmts.sort(
+            key=lambda f: (
+                5 if int(f.get("itag") or 0) == 251
+                else 4 if int(f.get("itag") or 0) == 140
+                else 3 if ("opus" in str(f.get("mimeType") or "").lower() or "webm" in str(f.get("mimeType") or "").lower())
+                else 2 if "audio/mp4" in str(f.get("mimeType") or "").lower()
+                else 1,
+                max(int(f.get("averageBitrate") or 0), int(f.get("bitrate") or 0)),
+            ),
+            reverse=True,
+        )
+        bf = fmts[0]
+        itag = int(bf.get("itag") or 0)
+        fm = str(bf.get("mimeType") or "").lower()
+        kbps = max(int(bf.get("averageBitrate") or 0), int(bf.get("bitrate") or 0)) // 1000
+        cn = "Opus" if (itag == 251 or "opus" in fm or "webm" in fm) else "AAC" if (itag == 140 or "mp4" in fm) else "Audio"
+        audio_quality = f"{cn} • ~{kbps} kbps" if kbps > 0 else cn
+
+    credits = _parse_description_credits(desc, fallback_artist=author, fallback_date=mf_date)
+    credits["audio_quality"] = audio_quality
+    credits["title"] = str(det.get("title") or title or "")
+    if any((credits["performed_by"], credits["written_by"], credits["produced_by"], credits["label"], credits["album"])):
+        _credits_cache[video_id] = credits
+    return credits
+
+
+@app.get("/api/credits/{video_id}")
+async def credits_endpoint(
+    video_id: str,
+    title: str = Query("", max_length=200),
+    artist: str = Query("", max_length=150),
+    region: str = Query("BD", max_length=12),
+) -> JSONResponse:
+    if not VIDEO_ID_RE.match(video_id):
+        raise HTTPException(status_code=400, detail="Invalid video ID.")
+    data = await asyncio.to_thread(_fetch_credits_sync, video_id, title, artist, region)
+    return JSONResponse(data)
 
 
 if FRONTEND_DIR.exists():

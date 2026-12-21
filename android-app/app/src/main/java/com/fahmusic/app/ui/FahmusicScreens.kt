@@ -90,6 +90,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TrendingUp
@@ -137,6 +138,12 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -145,6 +152,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -168,6 +177,7 @@ import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
 import com.fahmusic.app.data.ReportType
 import com.fahmusic.app.data.SheetTab
+import com.fahmusic.app.data.SongCredits
 import com.fahmusic.app.data.Track
 import java.io.File
 import java.io.FileOutputStream
@@ -361,6 +371,7 @@ fun FahmusicRoot(vm: MainViewModel) {
                         },
                         onToggleAutoRadio = { checked -> vm.updateSettings { it.copy(autoRadio = checked) } },
                         onToggleKeepRecentOffline = { checked -> vm.updateSettings { it.copy(keepRecentTracksOffline = checked) } },
+                        onToggleVolumeNormalization = { checked -> vm.updateSettings { it.copy(volumeNormalization = checked) } },
                         onSetCacheLimit = { vm.setStreamCacheLimit(it) },
                         onClearCache = { vm.clearStreamCache() },
                         onClearHistory = { vm.clearHistory() },
@@ -2546,6 +2557,7 @@ private fun SettingsScreen(
     onSaveYouTubeApiKey: (String) -> Unit,
     onToggleAutoRadio: (Boolean) -> Unit,
     onToggleKeepRecentOffline: (Boolean) -> Unit,
+    onToggleVolumeNormalization: (Boolean) -> Unit,
     onSetCacheLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
     onClearHistory: () -> Unit,
@@ -2660,6 +2672,15 @@ private fun SettingsScreen(
                 Text("Playback & Source Filtering", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                 SettingToggleRow("Autoplay (Song Radio)", "Keep playing similar single tracks when queue ends", state.settings.autoRadio, onToggleAutoRadio)
                 SettingToggleRow("Keep Recent Tracks Offline", "Automatically cache played tracks privately", state.settings.keepRecentTracksOffline, onToggleKeepRecentOffline)
+                SettingToggleRow("Volume Normalization", "Off by default to keep crisp, unaltered vocal dynamics", state.settings.volumeNormalization, onToggleVolumeNormalization)
+                if (state.currentAudioQualityLabel.isNotBlank()) {
+                    Text(
+                        "Active Output: ${state.currentAudioQualityLabel}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SpotifyColors.Green,
+                    )
+                }
                 Text("YouTube Data API v3 Key (optional)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text)
                 Text("Enables strict videoCategoryId=10 (Music only) server-side filtering.", fontSize = 11.5.sp, color = SpotifyColors.Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2851,7 +2872,10 @@ private fun NowPlayingScreen(
     onOpenArtist: (String) -> Unit,
 ) {
     val track = state.currentTrack ?: return
+    val context = LocalContext.current
     var sheetTab by remember { mutableStateOf(SheetTab.PLAYER) }
+    var showCreditsDialog by remember { mutableStateOf(false) }
+    var lyricOffsetMs by remember(track.id) { mutableStateOf(0L) }
     val liked = state.liked.any { it.id == track.id }
     val offline = state.offline.any { it.id == track.id }
     val downloading = state.downloadingIds.contains(track.id)
@@ -2862,7 +2886,8 @@ private fun NowPlayingScreen(
     } else {
         Brush.verticalGradient(listOf(SpotifyColors.current.accent.copy(alpha = 0.16f), Color(0xFFFFFFFF), Color(0xFFF1F5F9)))
     }
-    val activeLyricIdx = state.lyrics.synced.indexOfLast { state.positionMs >= it.timeMs }
+    val adjustedPosMs = (state.positionMs + lyricOffsetMs).coerceAtLeast(0L)
+    val activeLyricIdx = state.lyrics.synced.indexOfLast { adjustedPosMs >= it.timeMs }
     val lyricsListState = rememberLazyListState()
     LaunchedEffect(activeLyricIdx, sheetTab) {
         if (activeLyricIdx >= 0 && state.lyrics.synced.isNotEmpty()) {
@@ -2924,6 +2949,46 @@ private fun NowPlayingScreen(
                         }
                     }
 
+                    // Live 1-line synced lyric snippet (fixed height so layout never jumps; LTR + RTL safe)
+                    val activeLineText = if (!track.isLiveRadio && state.lyrics.synced.isNotEmpty() && activeLyricIdx >= 0) {
+                        state.lyrics.synced[activeLyricIdx].text.trim()
+                    } else {
+                        ""
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = activeLineText.isNotEmpty()) { sheetTab = SheetTab.LYRICS },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        AnimatedContent(
+                            targetState = activeLineText,
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 2 })
+                                    .togetherWith(fadeOut(tween(180)) + slideOutVertically(tween(220)) { -it / 2 })
+                            },
+                            label = "live1LineLyric",
+                        ) { line ->
+                            if (line.isNotEmpty()) {
+                                Text(
+                                    text = line,
+                                    style = TextStyle(
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SpotifyColors.Text.copy(alpha = 0.88f),
+                                        textDirection = TextDirection.Content,
+                                        textAlign = TextAlign.Start,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(track.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2935,6 +3000,9 @@ private fun NowPlayingScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable { onOpenArtist(track.artist) },
                             )
+                        }
+                        IconButton(onClick = { shareNowPlayingStory(context, track, activeLineText) }) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share to Instagram Story", tint = SpotifyColors.Text, modifier = Modifier.size(22.dp))
                         }
                         IconButton(onClick = { onLike(track) }) {
                             Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else SpotifyColors.Text, modifier = Modifier.size(28.dp))
@@ -3026,13 +3094,81 @@ private fun NowPlayingScreen(
                             else -> Text(state.lyrics.plain.lineSequence().take(5).joinToString("\n"), fontSize = 14.sp, color = SpotifyColors.Text, fontWeight = FontWeight.SemiBold)
                         }
                     }
+
+                    // Spotify-style Song Credits Card (dark glassmorphic, hides empty fields)
+                    if (!track.isLiveRadio) {
+                        val credits = state.songCredits
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(SpotifyColors.Elevated.copy(alpha = if (isDark) 0.72f else 0.90f))
+                                .border(1.dp, SpotifyColors.Text.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+                                .clickable { showCreditsDialog = true }
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Credits", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text)
+                                Text("Show all", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
+                            }
+                            if (state.currentAudioQualityLabel.isNotBlank()) {
+                                Text(
+                                    state.currentAudioQualityLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SpotifyColors.GreenBright,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(SpotifyColors.Green.copy(alpha = 0.16f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            when {
+                                state.creditsLoading -> Text("Loading credits...", fontSize = 12.5.sp, color = SpotifyColors.Muted)
+                                credits != null && credits.hasAny() -> {
+                                    if (credits.performedBy.isNotEmpty()) {
+                                        CreditRow("Performed by", credits.performedBy.joinToString(", "))
+                                    }
+                                    if (credits.writtenBy.isNotEmpty()) {
+                                        CreditRow("Written by", credits.writtenBy.joinToString(", "))
+                                    }
+                                    if (credits.producedBy.isNotEmpty()) {
+                                        CreditRow("Produced by", credits.producedBy.joinToString(", "))
+                                    }
+                                    val sourceText = listOf(credits.album, credits.releaseDate.take(4), credits.label)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" • ")
+                                    if (sourceText.isNotBlank()) {
+                                        CreditRow("Source / Label", sourceText)
+                                    }
+                                }
+                                else -> {
+                                    if (track.artist.isNotBlank() && !track.artist.equals("Unknown Artist", ignoreCase = true)) {
+                                        CreditRow("Performed by", track.artist)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                 }
             }
             SheetTab.LYRICS -> {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Lyrics", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
-                    TextButton(onClick = { sheetTab = SheetTab.PLAYER }) { Text("Back", color = SpotifyColors.Green) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.lyrics.synced.isNotEmpty()) {
+                            TextButton(onClick = { lyricOffsetMs -= 500L }) { Text("-0.5s", fontSize = 11.5.sp, color = SpotifyColors.Muted) }
+                            Text("${if (lyricOffsetMs > 0) "+" else ""}${String.format("%.1f", lyricOffsetMs / 1000.0)}s", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
+                            TextButton(onClick = { lyricOffsetMs += 500L }) { Text("+0.5s", fontSize = 11.5.sp, color = SpotifyColors.Muted) }
+                        }
+                        TextButton(onClick = { sheetTab = SheetTab.PLAYER }) { Text("Back", color = SpotifyColors.Green) }
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -3078,6 +3214,90 @@ private fun NowPlayingScreen(
             }
         }
     }
+
+    if (showCreditsDialog) {
+        SongCreditsDialog(
+            track = track,
+            credits = state.songCredits,
+            loading = state.creditsLoading,
+            audioQuality = state.currentAudioQualityLabel,
+            onDismiss = { showCreditsDialog = false },
+            onOpenArtist = { artist ->
+                showCreditsDialog = false
+                onOpenArtist(artist)
+            },
+        )
+    }
+}
+
+@Composable
+private fun CreditRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Muted)
+        Text(value, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SongCreditsDialog(
+    track: Track,
+    credits: SongCredits?,
+    loading: Boolean,
+    audioQuality: String,
+    onDismiss: () -> Unit,
+    onOpenArtist: (String) -> Unit,
+) {
+    FrostedDialog(
+        title = "Song Credits",
+        onDismiss = onDismiss,
+        content = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(track.title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text)
+                if (loading) {
+                    Text("Loading credits from YouTube Music & MusicBrainz...", fontSize = 12.5.sp, color = SpotifyColors.Muted)
+                }
+                val performed = credits?.performedBy.orEmpty().ifEmpty {
+                    track.artist.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }?.let { listOf(it) }.orEmpty()
+                }
+                if (performed.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Performed by", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Muted)
+                        Text(
+                            performed.joinToString(", "),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SpotifyColors.Green,
+                            modifier = Modifier.clickable { onOpenArtist(performed.first()) },
+                        )
+                    }
+                }
+                if (!credits?.writtenBy.isNullOrEmpty()) {
+                    CreditRow("Written by", credits!!.writtenBy.joinToString(", "))
+                }
+                if (!credits?.producedBy.isNullOrEmpty()) {
+                    CreditRow("Produced by", credits!!.producedBy.joinToString(", "))
+                }
+                val sourceLines = listOfNotNull(
+                    credits?.album?.takeIf { it.isNotBlank() }?.let { "Album: $it" },
+                    credits?.releaseDate?.takeIf { it.isNotBlank() }?.let { "Released: $it" },
+                    credits?.label?.takeIf { it.isNotBlank() },
+                    credits?.source?.takeIf { it.isNotBlank() }?.let { "Source: $it" },
+                )
+                if (sourceLines.isNotEmpty()) {
+                    CreditRow("Source / Label", sourceLines.joinToString("\n"))
+                }
+                if (audioQuality.isNotBlank()) {
+                    CreditRow("Audio Output Quality", audioQuality)
+                }
+            }
+        },
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Close", color = SpotifyColors.Green, fontWeight = FontWeight.Bold) }
+        },
+    )
 }
 
 @Composable
@@ -3354,6 +3574,93 @@ private fun formatTime(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = ms / 1000L
     return "${totalSec / 60L}:${(totalSec % 60L).toString().padStart(2, '0')}"
+}
+
+private fun shareNowPlayingStory(
+    context: android.content.Context,
+    track: Track,
+    lyricLine: String,
+) {
+    val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+    try {
+        val canvas = AndroidCanvas(bitmap)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 1080f, 1920f,
+                intArrayOf(SpotifyColors.current.accent.toArgb(), SpotifyColors.current.accentDeep.toArgb(), 0xFF0A080C.toInt()),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, 1080f, 1920f, bgPaint)
+
+        fun tp(size: Float, bold: Boolean = false, alpha: Int = 255) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(alpha, 255, 255, 255)
+            textSize = size
+            typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
+
+        // Translucent card container centered for Instagram Story safe zone
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(58, 0, 0, 0)
+        }
+        canvas.drawRoundRect(88f, 460f, 992f, 1460f, 48f, 48f, cardPaint)
+
+        canvas.drawText("NOW PLAYING", 148f, 560f, tp(30f, true, 190))
+        canvas.drawText(track.title.take(30), 148f, 700f, tp(58f, true))
+        canvas.drawText(track.artist.take(40), 148f, 770f, tp(38f, false, 210))
+
+        if (lyricLine.isNotBlank()) {
+            val words = lyricLine.split(" ")
+            val lines = mutableListOf<String>()
+            var cur = ""
+            for (w in words) {
+                val cand = if (cur.isEmpty()) w else "$cur $w"
+                if (cand.length > 26 && cur.isNotEmpty()) {
+                    lines.add(cur)
+                    cur = w
+                } else {
+                    cur = cand
+                }
+            }
+            if (cur.isNotEmpty()) lines.add(cur)
+            lines.take(4).forEachIndexed { idx, ln ->
+                canvas.drawText(ln, 148f, 960f + idx * 78f, tp(52f, true))
+            }
+        }
+        canvas.drawText("Listening on Fahmusic", 148f, 1380f, tp(30f, true, 200))
+
+        val exportDir = File(context.cacheDir, "story_share").apply { mkdirs() }
+        val image = File(exportDir, "fahmusic_story.png")
+        FileOutputStream(image).use { output ->
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) error("Could not create Story card.")
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", image)
+        val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+            setDataAndType(uri, "image/png")
+            setPackage("com.instagram.android")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra("top_background_color", String.format("#%06X", 0xFFFFFF and SpotifyColors.current.accent.toArgb()))
+            putExtra("bottom_background_color", "#0A080C")
+        }
+        val launchedIg = runCatching {
+            context.startActivity(igIntent)
+            true
+        }.getOrDefault(false)
+        if (!launchedIg) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, "${track.title} — ${track.artist}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share Song Story"))
+        }
+    } catch (error: Exception) {
+        Toast.makeText(context, "Could not share: ${error.message ?: "Error"}", Toast.LENGTH_LONG).show()
+    } finally {
+        bitmap.recycle()
+    }
 }
 
 private fun shareWrappedPoster(

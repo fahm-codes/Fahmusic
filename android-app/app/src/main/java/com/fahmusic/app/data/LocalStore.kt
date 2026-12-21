@@ -19,6 +19,8 @@ class LocalStore(context: Context) {
     private val listeningStatsFile = File(dir, "listening_stats.json")
     private val messagesFile = File(dir, "messages.json")
     private val settingsFile = File(dir, "settings.json")
+    private val creditsCacheFile = File(dir, "credits_cache.json")
+    private val lyricsCacheFile = File(dir, "lyrics_cache.json")
 
     @Synchronized
     fun loadPlaylists(): List<Playlist> =
@@ -113,6 +115,40 @@ class LocalStore(context: Context) {
 
     @Synchronized
     fun saveSettings(settings: AppSettings) = writeJson(settingsFile, settings)
+
+    @Synchronized
+    fun loadCreditsCache(): Map<String, SongCredits> = runCatching {
+        if (!creditsCacheFile.exists()) return emptyMap()
+        val type = object : TypeToken<Map<String, SongCredits>>() {}.type
+        gson.fromJson<Map<String, SongCredits>>(creditsCacheFile.readText(), type) ?: emptyMap()
+    }.getOrDefault(emptyMap())
+
+    @Synchronized
+    fun saveCreditsCache(cache: Map<String, SongCredits>) {
+        val trimmed = if (cache.size > 200) {
+            cache.entries.toList().takeLast(200).associate { it.key to it.value }
+        } else {
+            cache
+        }
+        writeJson(creditsCacheFile, trimmed)
+    }
+
+    @Synchronized
+    fun loadLyricsCache(): Map<String, LyricsResult> = runCatching {
+        if (!lyricsCacheFile.exists()) return emptyMap()
+        val type = object : TypeToken<Map<String, LyricsResult>>() {}.type
+        gson.fromJson<Map<String, LyricsResult>>(lyricsCacheFile.readText(), type) ?: emptyMap()
+    }.getOrDefault(emptyMap())
+
+    @Synchronized
+    fun saveLyricsCache(cache: Map<String, LyricsResult>) {
+        val trimmed = if (cache.size > 150) {
+            cache.entries.toList().takeLast(150).associate { it.key to it.value }
+        } else {
+            cache
+        }
+        writeJson(lyricsCacheFile, trimmed)
+    }
 
     @Synchronized
     fun removeOfflineFile(track: Track): Boolean {

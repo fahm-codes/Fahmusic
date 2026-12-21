@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=24" />
 </head>
 <body>
   <div class="splash-overlay" id="splashOverlay">
@@ -179,8 +179,8 @@
         </header>
         <div class="update-list">
           <div class="update-card">
-            <span class="update-tag">v1.1.7</span>
-            <h3>Fahmusic v1.1.7</h3>
+            <span class="update-tag">v1.1.8</span>
+            <h3>Fahmusic v1.1.8</h3>
             <p class="muted small">Opaque Now Playing overlay (zero bleed-through), full Dark/Light icon &amp; logo contrast fixes, transparent corner logos, Auto-Generated Radio, animated 2026 Wrapped &amp; synced LRCLIB lyrics.</p>
           </div>
           <div class="update-card">
@@ -262,7 +262,7 @@
             <button class="sp-green-btn" id="btnOpenFeedback">Report &amp; Feedback</button>
             <button class="sp-outline-btn" id="btnSimulateShake">Test Shake (3x)</button>
           </div>
-          <p class="small"><strong>Fahmusic v1.1.7</strong></p>
+          <p class="small"><strong>Fahmusic v1.1.8</strong></p>
           <p class="muted small">Built by FahmCodes / Md Fahmid Hasan Sunny</p>
           <p class="small" style="margin-top:4px"><a href="https://github.com/fahm-codes/Fahmusic" target="_blank" rel="noopener" style="color:var(--accent-soft);text-decoration:none">github.com/fahm-codes/Fahmusic</a></p>
         </div>
@@ -415,11 +415,15 @@
         <div class="sheet-art-wrap">
           <img id="sheetThumb" class="sheet-art" src="logo-mark.png" alt="Album art" />
         </div>
+        <button type="button" class="np-live-lyric" id="npLiveLyric" dir="auto" data-sheet-tab="lyrics" aria-label="Open full lyrics"></button>
         <div class="sheet-info">
           <div style="min-width:0;flex:1">
             <h2 id="sheetTitle" class="ellipsis">Not playing</h2>
             <p id="sheetArtist" class="muted ellipsis">Fahmusic</p>
           </div>
+          <button class="icon-btn" id="sheetShareBtn" title="Share to Instagram Story" aria-label="Share to Instagram Story">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5"/></svg>
+          </button>
           <button class="icon-btn big" id="sheetLikeBtn" title="Like">♡</button>
         </div>
 
@@ -471,12 +475,27 @@
             <p class="muted small">Lyrics not available for this track</p>
           </div>
         </div>
+
+        <div class="credits-card" id="inlineCreditsCard" hidden>
+          <div class="inline-lyrics-head">
+            <span>Credits</span>
+            <button type="button" class="text-green-btn" id="btnShowAllCredits">Show all</button>
+          </div>
+          <div id="inlineCreditsBody" class="credits-body"></div>
+        </div>
       </div>
 
       <div class="sheet-body" id="sheetTabLyrics" hidden>
         <div class="sub-sheet-head">
           <h3>Lyrics</h3>
-          <button class="text-green-btn" data-sheet-tab="player">Back</button>
+          <div style="display:flex;align-items:center;gap:6px">
+            <div class="lyric-offset-ctrl" id="lyricOffsetCtrl">
+              <button type="button" id="btnLyricMinus">-0.5s</button>
+              <span id="lyricOffsetVal">0.0s</span>
+              <button type="button" id="btnLyricPlus">+0.5s</button>
+            </div>
+            <button class="text-green-btn" data-sheet-tab="player">Back</button>
+          </div>
         </div>
         <div id="lyricsContainer" class="lyrics-card">
           <p class="muted">Play a song to view lyrics.</p>
@@ -510,6 +529,6 @@
   <div class="toast" id="toast" hidden></div>
   <input id="playlistCoverPicker" type="file" accept="image/*" hidden />
   <audio id="audioEl" preload="auto" crossorigin="anonymous"></audio>
-  <script src="app.js"></script>
+  <script src="app.js?v=24"></script>
 </body>
 </html>

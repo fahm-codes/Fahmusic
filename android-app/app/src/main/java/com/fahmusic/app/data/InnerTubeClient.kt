@@ -334,6 +334,17 @@ internal object InnerTubeClient {
         val best = chosen ?: return null
         val streamUrl = best.str("url") ?: return null
         val rawMime = best.str("mimeType").orEmpty().substringBefore(";").trim().ifBlank { "audio/mp4" }
+        val itag = best.long("itag")?.toInt() ?: 0
+        val avgBitrate = best.long("averageBitrate") ?: 0L
+        val peakBitrate = best.long("bitrate") ?: 0L
+        val bitrateKbps = ((if (avgBitrate > 0L) avgBitrate else peakBitrate) / 1000L).toInt()
+        val codecName = when {
+            itag == 251 || rawMime.contains("webm") || best.str("mimeType").orEmpty().contains("opus", ignoreCase = true) -> "Opus"
+            itag == 140 || rawMime.contains("mp4") || rawMime.contains("m4a") -> "AAC"
+            rawMime.contains("mpeg") -> "MP3"
+            else -> "Audio"
+        }
+        val codecLabel = if (bitrateKbps > 0) "$codecName • ~$bitrateKbps kbps" else codecName
         val ext = when {
             rawMime.contains("webm") -> "webm"
             rawMime.contains("mp4") || rawMime.contains("m4a") -> "m4a"
@@ -354,9 +365,123 @@ internal object InnerTubeClient {
             ext = ext,
             mimeType = rawMime,
             expiresAtMs = System.currentTimeMillis() + 20L * 60L * 1000L,
+            bitrateKbps = bitrateKbps,
+            codecLabel = codecLabel,
         )
     }
 
+    /** Extracts official credits (Performed by, Written by, Produced by, Album, Label, Release Date) from InnerTube `player`. */
+    fun fetchSongCredits(
+        track: Track,
+        region: AppRegion = AppRegion.GLOBAL,
+    ): SongCredits? {
+        if (track.id.length != 11) return null
+        val root = fetchVisionOsPlayer(track.id, region, forceRefreshVisitor = false)
+            ?: return null
+        val details = root.obj("videoDetails")
+        val description = details?.str("shortDescription").orEmpty()
+        val author = details?.str("author")?.let(::cleanTopic).orEmpty()
+        val publishDate = root.obj("microformat")
+            ?.obj("playerMicroformatRenderer")
+            ?.str("publishDate")
+            .orEmpty()
+        val parsed = parseDescriptionCredits(
+            description = description,
+            fallbackArtist = author.ifBlank { track.artist },
+            fallbackAlbum = track.album,
+            fallbackDate = publishDate,
+        )
+        return if (parsed.hasAny()) parsed else null
+    }
+
+    private fun parseDescriptionCredits(
+        description: String,
+        fallbackArtist: String,
+        fallbackAlbum: String,
+        fallbackDate: String,
+    ): SongCredits {
+        val performed = linkedSetOf<String>()
+        val written = linkedSetOf<String>()
+        val produced = linkedSetOf<String>()
+        var album = fallbackAlbum.trim()
+        var releaseDate = fallbackDate.trim()
+        var label = ""
+        var provider = ""
+
+        val lines = description.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val isAutoTopic = lines.any { it.startsWith("Provided to YouTube by ", ignoreCase = true) }
+
+        lines.forEachIndexed { idx, line ->
+            when {
+                line.startsWith("Provided to YouTube by ", ignoreCase = true) -> {
+                    provider = line.substringAfter("by ", "").trim()
+                }
+                line.startsWith("Released on:", ignoreCase = true) -> {
+                    val d = line.substringAfter(":", "").trim()
+                    if (d.isNotBlank()) releaseDate = d
+                }
+                line.startsWith("℗") || line.startsWith("©") -> {
+                    if (label.isBlank()) label = line
+                }
+                isAutoTopic && line.contains(" · ") && performed.isEmpty() -> {
+                    val parts = line.split(" · ").map(::cleanTopic).filter { it.isNotBlank() }
+                    if (parts.size >= 2) {
+                        parts.drop(1).forEach { performed.add(it) }
+                        val nextLine = lines.getOrNull(idx + 1).orEmpty()
+                        if (nextLine.isNotBlank() &&
+                            !nextLine.startsWith("℗") &&
+                            !nextLine.startsWith("©") &&
+                            !nextLine.startsWith("Released on:", ignoreCase = true) &&
+                            !nextLine.startsWith("Auto-generated", ignoreCase = true) &&
+                            !nextLine.contains(":")
+                        ) {
+                            album = nextLine
+                        }
+                    }
+                }
+                line.contains(":") && !line.startsWith("http", ignoreCase = true) && !line.startsWith("Released on:", ignoreCase = true) -> {
+                    val rolePart = line.substringBefore(":").trim().lowercase()
+                    val namesRaw = line.substringAfter(":").trim()
+                    if (namesRaw.isNotBlank() && namesRaw.length < 180) {
+                        val names = namesRaw.split(",", "/", "&").map { it.trim() }.filter { it.length in 2..60 }
+                        if (rolePart.contains("producer") || rolePart.contains("produced by")) {
+                            produced.addAll(names)
+                        }
+                        if (rolePart.contains("composer") || rolePart.contains("lyricist") ||
+                            rolePart.contains("writer") || rolePart.contains("written by") ||
+                            rolePart.contains("songwriter") || rolePart == "lyrics"
+                        ) {
+                            written.addAll(names)
+                        }
+                        if (rolePart.contains("performer") || rolePart.contains("vocals") ||
+                            rolePart.contains("vocalist") || rolePart.contains("artist")
+                        ) {
+                            performed.addAll(names)
+                        }
+                    }
+                }
+            }
+        }
+
+        val cleanFallbackArtist = cleanTopic(fallbackArtist)
+        if (performed.isEmpty() && cleanFallbackArtist.isNotBlank() && !cleanFallbackArtist.equals("Unknown Artist", ignoreCase = true)) {
+            performed.add(cleanFallbackArtist)
+        }
+        val finalLabel = label.ifBlank { provider }
+        val sourceLabel = if (isAutoTopic) "YouTube Music" else if (finalLabel.isNotBlank()) "YouTube" else ""
+
+        return SongCredits(
+            performedBy = performed.filterNot { it.equals("Unknown Artist", ignoreCase = true) },
+            writtenBy = written.toList(),
+            producedBy = produced.toList(),
+            album = album,
+            releaseDate = releaseDate,
+            label = finalLabel,
+            source = sourceLabel,
+        )
+    }
+
+    /** Strictly prefers highest-bitrate Opus (`itag=251`), then AAC (`itag=140`). */
     private fun pickBestAudioFormat(root: JsonObject): JsonObject? {
         val formats = root.obj("streamingData")?.arr("adaptiveFormats") ?: return null
         return formats
@@ -368,13 +493,18 @@ internal object InnerTubeClient {
             }
             .sortedWith(
                 compareByDescending<JsonObject> { obj ->
+                    val itag = obj.long("itag")?.toInt() ?: 0
                     val mime = obj.str("mimeType").orEmpty().lowercase()
                     when {
-                        mime.contains("audio/mp4") -> 3
-                        mime.contains("audio/webm") || mime.contains("opus") -> 2
+                        itag == 251 -> 5
+                        itag == 140 -> 4
+                        mime.contains("opus") || mime.contains("audio/webm") -> 3
+                        mime.contains("audio/mp4") -> 2
                         else -> 1
                     }
-                }.thenByDescending { it.long("bitrate") ?: 0L },
+                }.thenByDescending { obj ->
+                    maxOf(obj.long("averageBitrate") ?: 0L, obj.long("bitrate") ?: 0L)
+                },
             )
             .firstOrNull()
     }

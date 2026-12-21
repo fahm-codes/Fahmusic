@@ -33,6 +33,7 @@ import com.fahmusic.app.data.ListeningStats
 import com.fahmusic.app.data.LocalStore
 import com.fahmusic.app.data.LyricsResult
 import com.fahmusic.app.data.OverlayPage
+import com.fahmusic.app.data.SongCredits
 import com.fahmusic.app.data.Playlist
 import com.fahmusic.app.data.PlaylistKind
 import com.fahmusic.app.data.RadioMode
@@ -115,6 +116,9 @@ data class UiState(
     val repeat: RepeatMode = RepeatMode.OFF,
     val lyrics: LyricsResult = LyricsResult(found = false),
     val lyricsLoading: Boolean = false,
+    val songCredits: SongCredits? = null,
+    val creditsLoading: Boolean = false,
+    val currentAudioQualityLabel: String = "",
     val downloadingIds: Set<String> = emptySet(),
     val isImportingPlaylist: Boolean = false,
     val sleepEndsAtMs: Long = 0L,
@@ -171,6 +175,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeRadioStation: RadioStation? = null
     private var radioFallbackIndex = 0
     private var retriedTrackId: String? = null
+    private val creditsCache: MutableMap<String, SongCredits> = mutableMapOf()
+    private val lyricsCache: MutableMap<String, LyricsResult> = mutableMapOf()
     private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _state.update { it.copy(isOnline = true) }
@@ -222,7 +228,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch {
                     runCatching { repo.resolveStream(current, forceRefresh = true, skipInnerTube = true) }
                         .onSuccess { resolved ->
-                            _state.update { it.copy(currentTrack = resolved.track) }
+                            _state.update {
+                                it.copy(
+                                    currentTrack = resolved.track,
+                                    currentAudioQualityLabel = resolved.codecLabel,
+                                )
+                            }
                             startExoPlayer(Uri.parse(resolved.streamUrl), resolved.track)
                         }
                         .onFailure {
@@ -238,6 +249,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        creditsCache.putAll(store.loadCreditsCache())
+        lyricsCache.putAll(store.loadLyricsCache())
+        PlaybackService.setVolumeNormalization(_state.value.settings.volumeNormalization)
         runCatching { updateRepository.cleanupOldApks(application, BuildConfig.VERSION_NAME) }
         runCatching { connectivityManager.registerDefaultNetworkCallback(connectivityCallback) }
         connectMediaController()
@@ -413,7 +427,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     maybeCacheAndPrefetch(p.currentPosition, dur)
                 }
                 if (now - lastListeningPersistMs >= 10_000L) persistListeningSession()
-                delay(500)
+                val pollMs = if (_state.value.showNowPlayingSheet && p?.isPlaying == true) 250L else 600L
+                delay(pollMs)
             }
         }
     }
@@ -843,13 +858,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?.takeIf { !it.localPath.isNullOrBlank() && File(it.localPath).exists() }
 
             if (offlineCopy != null && !offlineCopy.localPath.isNullOrBlank()) {
+                _state.update { it.copy(currentAudioQualityLabel = "Offline • Local Audio") }
                 startExoPlayer(Uri.fromFile(File(offlineCopy.localPath)), offlineCopy)
                 showMessage("Playing from Downloads")
             } else if (cachedCopy != null && !cachedCopy.localPath.isNullOrBlank()) {
                 val touched = cachedCopy.copy(lastPlayedAtMs = System.currentTimeMillis())
                 val updated = _state.value.cached.map { if (it.id == touched.id) touched else it }
                 store.saveCachedTracks(updated)
-                _state.update { it.copy(cached = updated) }
+                _state.update { it.copy(cached = updated, currentAudioQualityLabel = "Cached • Local Audio") }
                 startExoPlayer(Uri.fromFile(File(touched.localPath!!)), touched)
                 showMessage("Playing from stream cache")
             } else if (!_state.value.isOnline || !isNetworkAvailable()) {
@@ -858,7 +874,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 runCatching { repo.resolveStream(track) }
                     .onSuccess { resolved ->
-                        _state.update { it.copy(currentTrack = resolved.track) }
+                        _state.update {
+                            it.copy(
+                                currentTrack = resolved.track,
+                                currentAudioQualityLabel = resolved.codecLabel,
+                            )
+                        }
                         startExoPlayer(Uri.parse(resolved.streamUrl), resolved.track)
                     }
                     .onFailure { err ->
@@ -867,6 +888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
             }
 
+            if (!track.isLiveRadio) loadCreditsForTrack(track)
             if (_state.value.isOnline) fetchLyrics(track)
             if (_state.value.isOnline && _state.value.settings.autoRadio && !track.isLiveRadio) {
                 val st = _state.value
@@ -1375,7 +1397,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { st ->
             val next = transform(st.settings)
             store.saveSettings(next)
+            PlaybackService.setVolumeNormalization(next.volumeNormalization)
             st.copy(settings = next)
+        }
+    }
+
+    private fun loadCreditsForTrack(track: Track) {
+        val cached = creditsCache[track.id]
+        if (cached != null) {
+            _state.update { it.copy(songCredits = cached, creditsLoading = false) }
+            return
+        }
+        if (!_state.value.isOnline) {
+            _state.update {
+                it.copy(
+                    songCredits = SongCredits(
+                        performedBy = track.artist
+                            .takeIf { a -> a.isNotBlank() && !a.equals("Unknown Artist", ignoreCase = true) }
+                            ?.let { a -> listOf(a) } ?: emptyList(),
+                        album = track.album,
+                    ),
+                    creditsLoading = false,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(creditsLoading = true, songCredits = null) }
+            val result = runCatching {
+                repo.fetchSongCredits(track, _state.value.settings.resolvedRegion())
+            }.getOrNull()
+            if (result != null && result.hasAny()) {
+                creditsCache[track.id] = result
+                store.saveCreditsCache(creditsCache.toMap())
+            }
+            if (_state.value.currentTrack?.id == track.id) {
+                _state.update { it.copy(songCredits = result, creditsLoading = false) }
+            }
         }
     }
 
@@ -1398,10 +1456,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fetchLyrics(track: Track) {
+        val cached = lyricsCache[track.id]
+        if (cached != null) {
+            _state.update { it.copy(lyrics = cached, lyricsLoading = false) }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(lyricsLoading = true, lyrics = LyricsResult(found = false)) }
             val result = runCatching { repo.fetchLyrics(track) }.getOrDefault(LyricsResult(found = false))
-            _state.update { it.copy(lyrics = result, lyricsLoading = false) }
+            if (result.found) {
+                lyricsCache[track.id] = result
+                store.saveLyricsCache(lyricsCache.toMap())
+            }
+            if (_state.value.currentTrack?.id == track.id) {
+                _state.update { it.copy(lyrics = result, lyricsLoading = false) }
+            }
         }
     }
 

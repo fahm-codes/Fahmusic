@@ -584,7 +584,7 @@
   function openFeedbackDialog(fromShake = false) {
     openDialog(
       fromShake ? "Shake detected — Report & Feedback" : "Report & Feedback",
-      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.7 diagnostics.</p>
+      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.8 diagnostics.</p>
        <input class="dialog-input" id="fbTitle" placeholder="Short title" style="width:100%;margin-bottom:8px" />
        <textarea class="dialog-input" id="fbDesc" rows="3" placeholder="Describe the bug or suggestion..." style="width:100%;border-radius:14px;resize:vertical"></textarea>
        <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="fbSendBtn">Submit Issue</button></div>`,
@@ -593,7 +593,7 @@
           const title = ($("fbTitle").value || "").trim();
           const desc = ($("fbDesc").value || "").trim();
           if (!title || !desc) { toast("Enter title and description"); return; }
-          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.7 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
+          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.8 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
           const url = `https://github.com/fahm-codes/Fahmusic/issues/new?title=${encodeURIComponent("[Bug] " + title)}&body=${encodeURIComponent(body)}`;
           window.open(url, "_blank", "noopener");
           closeDialog();
@@ -862,6 +862,7 @@
       else { audio.src = apiUrl(`/api/stream/${encodeURIComponent(playableTrack.id)}`); }
       await audio.play(); updatePlayButtons();
       fetchLyrics(playableTrack);
+      fetchCredits(playableTrack);
       if (state.settings.autoRadio && state.queue.length - state.queueIndex <= 3) fetchRadioQueue(playableTrack, false);
     } catch (error) {
       toast(error instanceof Error ? error.message : "Could not play this track.");
@@ -938,22 +939,57 @@
     } catch { toast("Download failed."); }
   }
 
-  // ---------- Lyrics ----------
+  // ---------- Lyrics (Duration-Matched + Multi-Timestamp + 120ms Smooth Sync) ----------
+  let lyricOffsetSec = 0;
+  let lyricSyncTimer = null;
+  function updateOffsetUi() {
+    const el = $("lyricOffsetVal");
+    if (el) el.textContent = `${lyricOffsetSec > 0 ? "+" : ""}${lyricOffsetSec.toFixed(1)}s`;
+  }
+  function startLyricSyncLoop() {
+    if (lyricSyncTimer) return;
+    lyricSyncTimer = setInterval(() => {
+      if (audio.paused || !state.lyricsLines.length) return;
+      syncLyricsHighlight(audio.currentTime || 0);
+    }, 120);
+  }
+  function stopLyricSyncLoop() {
+    if (lyricSyncTimer) { clearInterval(lyricSyncTimer); lyricSyncTimer = null; }
+  }
+  audio.addEventListener("play", startLyricSyncLoop);
+  audio.addEventListener("pause", stopLyricSyncLoop);
+  audio.addEventListener("ended", stopLyricSyncLoop);
+  audio.addEventListener("seeked", () => syncLyricsHighlight(audio.currentTime || 0));
+  if ($("btnLyricMinus")) $("btnLyricMinus").onclick = () => { lyricOffsetSec = Math.round((lyricOffsetSec - 0.5) * 10) / 10; updateOffsetUi(); syncLyricsHighlight(audio.currentTime || 0); };
+  if ($("btnLyricPlus")) $("btnLyricPlus").onclick = () => { lyricOffsetSec = Math.round((lyricOffsetSec + 0.5) * 10) / 10; updateOffsetUi(); syncLyricsHighlight(audio.currentTime || 0); };
+
   function parseLrc(lrc) {
     if (!lrc) return [];
+    let offsetSec = 0;
     const lines = [];
+    const tagRe = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
     for (const raw of lrc.split("\n")) {
-      const m = raw.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
-      if (m && m[3].trim()) lines.push({ time: Number(m[1]) * 60 + Number(m[2]), text: m[3].trim() });
+      const off = raw.match(/\[offset:([+-]?\d+)\]/i);
+      if (off) { offsetSec = Number(off[1]) / 1000; continue; }
+      const matches = [...raw.matchAll(tagRe)];
+      if (!matches.length) continue;
+      const text = raw.replace(tagRe, "").trim();
+      if (!text) continue;
+      for (const m of matches) {
+        lines.push({ time: Math.max(0, Number(m[1]) * 60 + Number(m[2]) + offsetSec), text });
+      }
     }
-    return lines;
+    return lines.sort((a, b) => a.time - b.time);
   }
   async function fetchLyrics(track) {
+    lyricOffsetSec = 0; updateOffsetUi();
     state.lyricsLines = []; state.lyricsPlain = ""; state.activeLyricIdx = -1;
+    const liveEl = $("npLiveLyric"); if (liveEl) liveEl.textContent = "";
     $("lyricsContainer").innerHTML = `<p class="muted">Loading lyrics...</p>`;
     if ($("inlineLyricsContainer")) $("inlineLyricsContainer").innerHTML = `<p class="muted small">Loading lyrics...</p>`;
     try {
-      const res = await fetch(apiUrl(`/api/lyrics?title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist || "")}`));
+      const dur = Math.round(track.duration || audio.duration || 0);
+      const res = await fetch(apiUrl(`/api/lyrics?title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist || "")}&duration=${dur}`));
       const data = await res.json();
       if (!data.found) {
         $("lyricsContainer").innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
@@ -961,6 +997,7 @@
         return;
       }
       state.lyricsLines = parseLrc(data.syncedLyrics); state.lyricsPlain = data.plainLyrics || ""; renderLyrics();
+      if (!audio.paused) startLyricSyncLoop();
     } catch {
       $("lyricsContainer").innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
       if ($("inlineLyricsContainer")) $("inlineLyricsContainer").innerHTML = `<p class="muted small">Lyrics not available for this track</p>`;
@@ -971,25 +1008,180 @@
     targets.forEach((el) => {
       if (state.lyricsLines.length) {
         el.innerHTML = state.lyricsLines.map((l) => `<div class="lyric-line" data-ltime="${l.time}">${esc(l.text)}</div>`).join("");
-        el.querySelectorAll(".lyric-line").forEach((n) => { n.onclick = () => { audio.currentTime = Number(n.dataset.ltime); }; });
+        el.querySelectorAll(".lyric-line").forEach((n) => { n.onclick = () => { audio.currentTime = Math.max(0, Number(n.dataset.ltime) - lyricOffsetSec); }; });
       } else if (state.lyricsPlain) {
         el.innerHTML = state.lyricsPlain.split("\n").map((l) => `<div class="lyric-line active">${esc(l || " ")}</div>`).join("");
       } else {
         el.innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
       }
     });
+    if (state.lyricsLines.length) syncLyricsHighlight(audio.currentTime || 0);
   }
   function syncLyricsHighlight(t) {
     if (!state.lyricsLines.length) return;
+    const adj = Math.max(0, t + lyricOffsetSec);
     let idx = -1;
-    for (let i = 0; i < state.lyricsLines.length; i++) { if (t >= state.lyricsLines[i].time) idx = i; else break; }
+    for (let i = 0; i < state.lyricsLines.length; i++) { if (adj >= state.lyricsLines[i].time) idx = i; else break; }
     if (idx === state.activeLyricIdx) return;
     state.activeLyricIdx = idx;
-    [$("lyricsContainer"), $("inlineLyricsContainer")].filter(Boolean).forEach((box) => {
-      const nodes = box.querySelectorAll(".lyric-line");
+    const liveEl = $("npLiveLyric");
+    if (liveEl) {
+      const nextText = idx >= 0 && state.lyricsLines[idx] ? state.lyricsLines[idx].text : "";
+      if (liveEl.textContent !== nextText) {
+        liveEl.classList.remove("swap");
+        void liveEl.offsetWidth;
+        liveEl.textContent = nextText;
+        if (nextText) liveEl.classList.add("swap");
+      }
+    }
+    const fullBox = $("lyricsContainer");
+    if (fullBox) {
+      const nodes = fullBox.querySelectorAll(".lyric-line");
       nodes.forEach((n, i) => n.classList.toggle("active", i === idx));
-      if (idx >= 0 && nodes[idx]) nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+      if (idx >= 0 && nodes[idx] && $("sheetTabLyrics") && !$("sheetTabLyrics").hidden) {
+        nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+    const inlineBox = $("inlineLyricsContainer");
+    if (inlineBox) {
+      inlineBox.querySelectorAll(".lyric-line").forEach((n, i) => n.classList.toggle("active", i === idx));
+    }
+  }
+
+  // ---------- Instagram Story Share Card ----------
+  function openStoryShareModal() {
+    const track = state.currentTrack;
+    if (!track) return;
+    const lyric = state.activeLyricIdx >= 0 && state.lyricsLines[state.activeLyricIdx] ? state.lyricsLines[state.activeLyricIdx].text : "";
+    const cs = getComputedStyle(document.documentElement);
+    const accent = cs.getPropertyValue("--accent").trim() || "#ff6b6b";
+    const accentDeep = cs.getPropertyValue("--accent-deep").trim() || "#f43f5e";
+    openDialog(
+      "Share to Instagram Story",
+      `<div class="story-share-wrap">
+        <canvas id="storyCanvas" width="1080" height="1920" class="story-share-preview"></canvas>
+        <div class="btn-group">
+          <button class="sp-green-btn" id="btnStoryDownload">Download Story PNG</button>
+          <button class="sp-outline-btn" id="btnStoryNativeShare">Share</button>
+        </div>
+      </div>`,
+      () => {
+        const canvas = $("storyCanvas");
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        const grad = ctx.createLinearGradient(0, 0, 1080, 1920);
+        grad.addColorStop(0, accent);
+        grad.addColorStop(0.55, accentDeep);
+        grad.addColorStop(1, "#0a080c");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 1080, 1920);
+
+        ctx.fillStyle = "rgba(0,0,0,0.28)";
+        ctx.beginPath();
+        ctx.roundRect(88, 460, 904, 1000, 48);
+        ctx.fill();
+
+        ctx.fillStyle = "rgba(255,255,255,0.78)";
+        ctx.font = "700 30px Inter, sans-serif";
+        ctx.fillText("NOW PLAYING", 148, 560);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "800 58px Inter, sans-serif";
+        ctx.fillText((track.title || "").slice(0, 28), 148, 700);
+        ctx.fillStyle = "rgba(255,255,255,0.82)";
+        ctx.font = "500 38px Inter, sans-serif";
+        ctx.fillText((track.artist || "").slice(0, 38), 148, 770);
+
+        if (lyric) {
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "700 52px Inter, sans-serif";
+          const words = lyric.split(" ");
+          const lines = []; let cur = "";
+          for (const w of words) {
+            const cand = cur ? `${cur} ${w}` : w;
+            if (cand.length > 24 && cur) { lines.push(cur); cur = w; } else cur = cand;
+          }
+          if (cur) lines.push(cur);
+          lines.slice(0, 4).forEach((ln, i) => ctx.fillText(ln, 148, 960 + i * 78));
+        }
+
+        ctx.fillStyle = "rgba(255,255,255,0.78)";
+        ctx.font = "700 30px Inter, sans-serif";
+        ctx.fillText("Listening on Fahmusic", 148, 1380);
+
+        $("btnStoryDownload").onclick = () => {
+          const a = document.createElement("a");
+          a.href = canvas.toDataURL("image/png");
+          a.download = `fahmusic-story-${(track.title || "song").replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.png`;
+          a.click();
+          toast("Story card saved — upload to Instagram Story!");
+        };
+        $("btnStoryNativeShare").onclick = () => {
+          canvas.toBlob(async (blob) => {
+            if (!blob) return;
+            const file = new File([blob], "fahmusic-story.png", { type: "image/png" });
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+              try { await navigator.share({ files: [file], title: track.title, text: `${track.title} — ${track.artist}` }); return; } catch { /* cancelled */ }
+            }
+            toast("Use Download Story PNG to post to Instagram Story.");
+          }, "image/png");
+        };
+      }
+    );
+  }
+  if ($("sheetShareBtn")) $("sheetShareBtn").onclick = openStoryShareModal;
+
+  // ---------- Song Credits ----------
+  const creditsClientCache = new Map();
+  function renderCreditsRows(c, full = false) {
+    const rows = [];
+    if (c.audio_quality) rows.push(`<div class="quality-pill">${esc(c.audio_quality)}</div>`);
+    if (c.performed_by?.length) rows.push(`<div class="credit-row"><span class="credit-label">Performed by</span><span class="credit-value">${esc(c.performed_by.join(", "))}</span></div>`);
+    if (c.written_by?.length) rows.push(`<div class="credit-row"><span class="credit-label">Written by</span><span class="credit-value">${esc(c.written_by.join(", "))}</span></div>`);
+    if (c.produced_by?.length) rows.push(`<div class="credit-row"><span class="credit-label">Produced by</span><span class="credit-value">${esc(c.produced_by.join(", "))}</span></div>`);
+    const srcParts = full
+      ? [c.album && `Album: ${c.album}`, c.release_date && `Released: ${c.release_date}`, c.label, c.source && `Source: ${c.source}`].filter(Boolean)
+      : [c.album, c.release_date ? c.release_date.slice(0, 4) : "", c.label].filter(Boolean);
+    if (srcParts.length) rows.push(`<div class="credit-row"><span class="credit-label">Source / Label</span><span class="credit-value">${srcParts.map(esc).join(full ? "<br>" : " • ")}</span></div>`);
+    return rows.join("");
+  }
+  async function fetchCredits(track) {
+    const card = $("inlineCreditsCard");
+    const body = $("inlineCreditsBody");
+    if (!card || !body || !track || track.isRadio || !track.id || track.id.startsWith("spotify_")) {
+      if (card) card.hidden = true;
+      return;
+    }
+    state.currentCredits = null;
+    if (creditsClientCache.has(track.id)) {
+      const c = creditsClientCache.get(track.id);
+      state.currentCredits = c;
+      const html = renderCreditsRows(c, false);
+      if (html) { body.innerHTML = html; card.hidden = false; }
+      return;
+    }
+    card.hidden = false;
+    body.innerHTML = `<p class="muted small">Loading credits...</p>`;
+    try {
+      const res = await fetch(apiUrl(`/api/credits/${encodeURIComponent(track.id)}?title=${encodeURIComponent(track.title || "")}&artist=${encodeURIComponent(track.artist || "")}&region=${encodeURIComponent(state.settings.region || "BD")}`));
+      if (!res.ok) throw new Error();
+      const c = await res.json();
+      creditsClientCache.set(track.id, c);
+      if (state.currentTrack?.id !== track.id) return;
+      state.currentCredits = c;
+      const html = renderCreditsRows(c, false);
+      if (html) { body.innerHTML = html; card.hidden = false; }
+      else { card.hidden = true; }
+    } catch {
+      card.hidden = true;
+    }
+  }
+  const btnAllCredits = $("btnShowAllCredits");
+  if (btnAllCredits) {
+    btnAllCredits.onclick = () => {
+      if (!state.currentCredits) return;
+      openDialog("Song Credits", `<div class="credits-body">${renderCreditsRows(state.currentCredits, true)}</div>`);
+    };
   }
 
   // ---------- Library / Playlists / Collab / Blend ----------

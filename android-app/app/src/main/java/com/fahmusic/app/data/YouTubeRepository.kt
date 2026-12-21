@@ -489,8 +489,8 @@ class YouTubeRepository {
                     compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
                         val suffix = it.format?.suffix?.lowercase() ?: ""
                         when (suffix) {
-                            "m4a" -> 3
-                            "opus", "webm" -> 2
+                            "opus", "webm" -> 3
+                            "m4a" -> 2
                             else -> 1
                         }
                     }.thenByDescending { it.averageBitrate },
@@ -500,6 +500,13 @@ class YouTubeRepository {
 
             val ext = bestAudio.format?.suffix?.lowercase()?.takeIf { it.isNotBlank() } ?: "m4a"
             val mime = bestAudio.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
+            val codecName = when {
+                ext == "webm" || ext == "opus" || mime.contains("opus", ignoreCase = true) -> "Opus"
+                ext == "m4a" || mime.contains("mp4", ignoreCase = true) -> "AAC"
+                else -> "Audio"
+            }
+            val kbps = bestAudio.averageBitrate.coerceAtLeast(0)
+            val codecLabel = if (kbps > 0) "$codecName • ~$kbps kbps" else codecName
             val thumb = track.thumbnailUrl.ifBlank {
                 info.thumbnails.lastOrNull()?.url ?: fallbackThumb(track.id)
             }
@@ -517,6 +524,8 @@ class YouTubeRepository {
                 ext = ext,
                 mimeType = mime,
                 expiresAtMs = now + streamTtlMs,
+                bitrateKbps = kbps,
+                codecLabel = codecLabel,
             ).also { streamCache[track.id] = it }
         }
 
@@ -684,11 +693,14 @@ class YouTubeRepository {
         val cleanArtist = cleanLyricsQuery(track.artist)
         if (cleanTitle.isBlank()) return@withContext LyricsResult(found = false)
 
-        // 1. Exact match via LRCLIB /api/get (free, no auth)
+        // 1. Exact match via LRCLIB /api/get (free, no auth, duration-aware for tight sync)
         if (cleanArtist.isNotBlank() && cleanArtist != "Unknown Artist") {
             val getUrl = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
                 .addQueryParameter("track_name", cleanTitle)
                 .addQueryParameter("artist_name", cleanArtist)
+                .apply {
+                    if (track.durationSec > 0L) addQueryParameter("duration", track.durationSec.toString())
+                }
                 .build()
             val exactReq = Request.Builder()
                 .url(getUrl)
@@ -737,12 +749,18 @@ class YouTubeRepository {
                     if (!resp.isSuccessful) return@use null
                     val raw = resp.body?.string() ?: return@use null
                     val arr = JsonParser.parseString(raw).asJsonArray
-                    arr.firstOrNull { el ->
-                        val o = el.asJsonObject
-                        val synced = o.get("syncedLyrics")?.takeIf { !it.isJsonNull }?.asString
-                        val plain = o.get("plainLyrics")?.takeIf { !it.isJsonNull }?.asString
-                        !synced.isNullOrBlank() || !plain.isNullOrBlank()
-                    }?.asJsonObject
+                    arr.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
+                        .filter { o ->
+                            val synced = o.get("syncedLyrics")?.takeIf { !it.isJsonNull }?.asString
+                            val plain = o.get("plainLyrics")?.takeIf { !it.isJsonNull }?.asString
+                            !synced.isNullOrBlank() || !plain.isNullOrBlank()
+                        }
+                        .minByOrNull { o ->
+                            val hasSynced = !o.get("syncedLyrics")?.takeIf { !it.isJsonNull }?.asString.isNullOrBlank()
+                            val d = o.get("duration")?.takeIf { !it.isJsonNull }?.runCatching { asDouble }?.getOrDefault(0.0) ?: 0.0
+                            val diff = if (track.durationSec > 0L) kotlin.math.abs(d - track.durationSec.toDouble()) else 0.0
+                            (if (hasSynced) 0.0 else 10_000.0) + diff
+                        }
                 }
             }.getOrNull()
 
@@ -757,6 +775,156 @@ class YouTubeRepository {
             }
         }
         LyricsResult(found = false)
+    }
+
+    /**
+     * Fetches Spotify-style Song Credits:
+     * 1. Primary: YouTube Music InnerTube `player` metadata & auto-generated description credits.
+     * 2. Fallback: Free MusicBrainz API (no key) when writer/producer credits are missing.
+     */
+    suspend fun fetchSongCredits(
+        track: Track,
+        region: AppRegion = AppRegion.GLOBAL,
+    ): SongCredits = withContext(Dispatchers.IO) {
+        val base = runCatching { InnerTubeClient.fetchSongCredits(track, region) }
+            .getOrNull()
+            ?: SongCredits(
+                performedBy = track.artist
+                    .takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+                    ?.let { listOf(it) } ?: emptyList(),
+                album = track.album,
+            )
+
+        if (base.writtenBy.isNotEmpty() && base.producedBy.isNotEmpty()) {
+            return@withContext base
+        }
+
+        val mb = runCatching { fetchMusicBrainzCredits(track) }.getOrNull()
+            ?: return@withContext base
+
+        val mergedSource = when {
+            base.source.isNotBlank() && mb.source.isNotBlank() -> "${base.source} + ${mb.source}"
+            mb.source.isNotBlank() -> mb.source
+            else -> base.source
+        }
+        SongCredits(
+            performedBy = if (base.performedBy.isNotEmpty()) base.performedBy else mb.performedBy,
+            writtenBy = if (base.writtenBy.isNotEmpty()) base.writtenBy else mb.writtenBy,
+            producedBy = if (base.producedBy.isNotEmpty()) base.producedBy else mb.producedBy,
+            album = base.album.ifBlank { mb.album },
+            releaseDate = base.releaseDate.ifBlank { mb.releaseDate },
+            label = base.label.ifBlank { mb.label },
+            source = mergedSource,
+        )
+    }
+
+    private fun fetchMusicBrainzCredits(track: Track): SongCredits? {
+        val cleanTitle = cleanLyricsQuery(track.title)
+        val cleanArtist = cleanLyricsQuery(track.artist)
+        if (cleanTitle.isBlank() || cleanArtist.isBlank() || cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
+            return null
+        }
+        val ua = "Fahmusic-Android/1.1.8 (https://github.com/fahm-codes/Fahmusic)"
+        val searchUrl = "https://musicbrainz.org/ws/2/recording/".toHttpUrl().newBuilder()
+            .addQueryParameter("query", "recording:\"$cleanTitle\" AND artist:\"$cleanArtist\"")
+            .addQueryParameter("fmt", "json")
+            .addQueryParameter("limit", "1")
+            .build()
+        val recId = OkHttpDownloader.httpClient.newCall(
+            Request.Builder().url(searchUrl).header("User-Agent", ua).build(),
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val recs = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject.getAsJsonArray("recordings")
+            recs?.firstOrNull()?.asJsonObject?.get("id")?.takeIf { !it.isJsonNull }?.asString
+        } ?: return null
+
+        val detailUrl = "https://musicbrainz.org/ws/2/recording/$recId".toHttpUrl().newBuilder()
+            .addQueryParameter("inc", "artist-credits+releases+artist-rels+work-rels+labels")
+            .addQueryParameter("fmt", "json")
+            .build()
+        val detail = OkHttpDownloader.httpClient.newCall(
+            Request.Builder().url(detailUrl).header("User-Agent", ua).build(),
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+        } ?: return null
+
+        val performed = linkedSetOf<String>()
+        val written = linkedSetOf<String>()
+        val produced = linkedSetOf<String>()
+        var album = ""
+        var releaseDate = detail.get("first-release-date")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        var label = ""
+
+        detail.getAsJsonArray("artist-credit")?.forEach { el ->
+            val obj = el.asJsonObject
+            val nm = obj.get("name")?.takeIf { !it.isJsonNull }?.asString
+                ?: obj.getAsJsonObject("artist")?.get("name")?.takeIf { !it.isJsonNull }?.asString
+            if (!nm.isNullOrBlank()) performed.add(nm)
+        }
+        detail.getAsJsonArray("releases")?.firstOrNull()?.asJsonObject?.let { rel ->
+            album = rel.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            if (releaseDate.isBlank()) {
+                releaseDate = rel.get("date")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            }
+            rel.getAsJsonArray("label-info")?.firstOrNull()?.asJsonObject
+                ?.getAsJsonObject("label")?.get("name")?.takeIf { !it.isJsonNull }?.asString
+                ?.let { label = it }
+        }
+
+        val workIds = mutableListOf<String>()
+        detail.getAsJsonArray("relations")?.forEach { el ->
+            val rel = el.asJsonObject
+            val type = rel.get("type")?.takeIf { !it.isJsonNull }?.asString.orEmpty().lowercase()
+            val targetType = rel.get("target-type")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            if (targetType == "artist") {
+                val nm = rel.getAsJsonObject("artist")?.get("name")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                if (nm.isNotBlank()) {
+                    when {
+                        type.contains("producer") -> produced.add(nm)
+                        type.contains("composer") || type.contains("lyricist") || type.contains("writer") -> written.add(nm)
+                        type.contains("vocal") || type.contains("instrument") || type.contains("performer") -> performed.add(nm)
+                    }
+                }
+            } else if (targetType == "work") {
+                rel.getAsJsonObject("work")?.get("id")?.takeIf { !it.isJsonNull }?.asString?.let(workIds::add)
+            }
+        }
+
+        // Fetch writer/composer relations from the linked MusicBrainz Work when missing on Recording
+        if (written.isEmpty() && workIds.isNotEmpty()) {
+            val workUrl = "https://musicbrainz.org/ws/2/work/${workIds.first()}".toHttpUrl().newBuilder()
+                .addQueryParameter("inc", "artist-rels")
+                .addQueryParameter("fmt", "json")
+                .build()
+            runCatching {
+                OkHttpDownloader.httpClient.newCall(
+                    Request.Builder().url(workUrl).header("User-Agent", ua).build(),
+                ).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val wObj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                    wObj.getAsJsonArray("relations")?.forEach { el ->
+                        val rel = el.asJsonObject
+                        val type = rel.get("type")?.takeIf { !it.isJsonNull }?.asString.orEmpty().lowercase()
+                        val nm = rel.getAsJsonObject("artist")?.get("name")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        if (nm.isNotBlank() && (type.contains("composer") || type.contains("lyricist") || type.contains("writer"))) {
+                            written.add(nm)
+                        }
+                    }
+                }
+            }
+        }
+
+        val result = SongCredits(
+            performedBy = performed.toList(),
+            writtenBy = written.toList(),
+            producedBy = produced.toList(),
+            album = album,
+            releaseDate = releaseDate,
+            label = label,
+            source = "MusicBrainz",
+        )
+        return if (result.hasAny()) result else null
     }
 
     private fun StreamInfoItem.toTrack(): Track? {
@@ -791,13 +959,27 @@ class YouTubeRepository {
 
     private fun parseLrc(lrc: String): List<LyricLine> {
         if (lrc.isBlank()) return emptyList()
-        return lrc.lines().mapNotNull { line ->
-            val m = lrcLineRegex.find(line) ?: return@mapNotNull null
-            val min = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-            val sec = m.groupValues[2].toDoubleOrNull() ?: return@mapNotNull null
-            val text = m.groupValues[3].trim()
-            if (text.isBlank()) null else LyricLine((min * 60_000L + (sec * 1000.0).toLong()), text)
+        val tagRegex = Regex("""\[(\d+):(\d+(?:\.\d+)?)\]""")
+        val offsetRegex = Regex("""\[offset:([+-]?\d+)\]""", RegexOption.IGNORE_CASE)
+        var offsetMs = 0L
+        val out = mutableListOf<LyricLine>()
+        for (rawLine in lrc.lines()) {
+            offsetRegex.find(rawLine)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
+                offsetMs = it
+                continue
+            }
+            val matches = tagRegex.findAll(rawLine).toList()
+            if (matches.isEmpty()) continue
+            val text = rawLine.replace(tagRegex, "").trim()
+            if (text.isBlank()) continue
+            for (m in matches) {
+                val min = m.groupValues[1].toLongOrNull() ?: continue
+                val sec = m.groupValues[2].toDoubleOrNull() ?: continue
+                val timeMs = (min * 60_000L + (sec * 1000.0).toLong() + offsetMs).coerceAtLeast(0L)
+                out.add(LyricLine(timeMs, text))
+            }
         }
+        return out.sortedBy { it.timeMs }
     }
 
     private fun fallbackThumb(videoId: String): String =

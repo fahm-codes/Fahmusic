@@ -77,7 +77,23 @@ data class ResolvedStream(
     val ext: String,
     val mimeType: String,
     val expiresAtMs: Long,
+    val bitrateKbps: Int = 0,
+    val codecLabel: String = "",
 )
+
+data class SongCredits(
+    val performedBy: List<String> = emptyList(),
+    val writtenBy: List<String> = emptyList(),
+    val producedBy: List<String> = emptyList(),
+    val album: String = "",
+    val releaseDate: String = "",
+    val label: String = "",
+    val source: String = "",
+) {
+    fun hasAny(): Boolean =
+        performedBy.isNotEmpty() || writtenBy.isNotEmpty() || producedBy.isNotEmpty() ||
+            album.isNotBlank() || releaseDate.isNotBlank() || label.isNotBlank() || source.isNotBlank()
+}
 
 data class LyricLine(
     val timeMs: Long,
@@ -133,6 +149,7 @@ data class AppSettings(
     val githubFeedbackToken: String = "",
     val keepRecentTracksOffline: Boolean = true,
     val streamCacheLimitGb: Int = 2,
+    val volumeNormalization: Boolean = false,
 ) {
     fun resolvedTheme(): AppTheme =
         AppTheme.entries.find { it.name == themeId } ?: AppTheme.CORAL_SUNSET
