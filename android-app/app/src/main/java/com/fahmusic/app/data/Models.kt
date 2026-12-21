@@ -43,6 +43,18 @@ data class AppMessage(
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
+enum class RadioMode(val label: String) {
+    SONG("Song Radio"),
+    ARTIST("Artist Radio"),
+    MIX("For You Mix"),
+}
+
+data class WrappedEditorial2026(
+    val topTracksGlobal: List<Track> = emptyList(),
+    val topArtistsGlobal: List<Track> = emptyList(),
+    val bestVideos2026: List<Track> = emptyList(),
+)
+
 data class RadioStation(
     val id: String,
     val title: String,
@@ -150,8 +162,8 @@ enum class HomeFilter(val label: String) {
     ALL("All"),
     MUSIC("Music"),
     RADIO("Radio"),
-    AUDIOBOOKS("Audiobooks"),
     WRAPPED("Wrapped"),
+    AUDIOBOOKS("Audiobooks"),
 }
 
 enum class LibraryFilter(val label: String) {

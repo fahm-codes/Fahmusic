@@ -53,6 +53,7 @@ class YouTubeRepository {
         "playlist", "1 hour", "2 hour", "3 hour", "lesson", "grammar",
         "tutorial", "explained", "lecture", "syllabus", "class ", "chapter ",
         "byakoron", "ব্যাকরণ", "সমাস", "ক্লাস",
+        "short film", "natok", "telefilm", "drama", "web series", "vlog", "prank",
     )
     private val lrcLineRegex = Regex("""\[(\d+):(\d+(?:\.\d+)?)\](.*)""")
     private val spotifyPlaylistUrlRegex = Regex("""^https://open\.spotify\.com/playlist/([A-Za-z0-9]+)(?:[/?#].*)?$""")
@@ -61,41 +62,7 @@ class YouTubeRepository {
     private val spotifyArtistRegex = Regex("""<h4\b[^>]*>(.*?)</h4>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val spotifyDurationRegex = Regex("""data-testid="duration-cell"[^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
-    // Updated live radio streams with verified directory primary + backup URLs
-    val radioStations = listOf(
-        RadioStation(
-            id = "radio-bd-betar",
-            title = "Bangladesh Betar",
-            subtitle = "Live Radio • Dhaka",
-            streamUrl = "https://stream.zeno.fm/8sn7cac604zuv",
-            colorHex = 0xFFFF6B6BL,
-        ),
-        RadioStation(
-            id = "radio-dhaka-fm",
-            title = "Dhaka FM 90.4",
-            subtitle = "Live Radio • Bangla",
-            streamUrl = "https://play.dhakafm904.com/;",
-            colorHex = 0xFF2E77D0L,
-            fallbackUrls = listOf("http://118.179.219.244:8000/;?n=d70ecddb2aebf420177c"),
-        ),
-        RadioStation(
-            id = "radio-lofi-chill",
-            title = "Late Night Lo-Fi",
-            subtitle = "Chillhop 24/7 Radio",
-            streamUrl = "https://streams.fluxfm.de/Chillhop/mp3-128/",
-            colorHex = 0xFF8D67ABL,
-            fallbackUrls = listOf("https://ice1.somafm.com/groovesalad-128-mp3"),
-        ),
-        RadioStation(
-            id = "radio-nightride",
-            title = "Chillsynth FM",
-            subtitle = "Global Synthwave Radio",
-            streamUrl = "https://stream.nightride.fm/chillsynth.mp3",
-            colorHex = 0xFFE13300L,
-            fallbackUrls = listOf("https://ice6.somafm.com/lush-128-mp3"),
-        ),
-    )
-
+    // Live FM stations removed — Radio tab now uses Spotify-style Auto-Generated Song/Artist Radio.
     val browseCategories = listOf(
         "Bangla Hits" to 0xFFE8115BL,
         "Global Top 50" to 0xFF148A08L,
@@ -541,26 +508,79 @@ class YouTubeRepository {
         limit: Int = 15,
         region: AppRegion = AppRegion.BD,
         apiKey: String = "",
+        mode: RadioMode = RadioMode.SONG,
+        excludeIds: Set<String> = emptySet(),
     ): List<Track> = withContext(Dispatchers.IO) {
-        if (seed.isLiveRadio) return@withContext emptyList()
-        val url = seed.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${seed.id}" }
-        val related = runCatching {
-            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-            info.relatedItems
-                .filterIsInstance<StreamInfoItem>()
-                .mapNotNull { it.toTrack() }
-                .filter { it.id != seed.id && isValidSingleMusicTrack(it) }
-        }.getOrDefault(emptyList())
+        val excluded = excludeIds + seed.id
+        val collected = mutableListOf<Track>()
+        val seen = mutableSetOf<String>()
 
-        if (related.isNotEmpty()) {
-            return@withContext related.distinctBy { it.id }.take(limit)
+        fun addUnique(items: List<Track>) {
+            for (t in items) {
+                if (t.id !in excluded && seen.add(t.id) && isValidSingleMusicTrack(t)) {
+                    collected.add(t)
+                    if (collected.size >= limit) return
+                }
+            }
         }
 
-        runCatching {
-            searchTracks("${seed.artist} official audio", limit + 4, region = region, apiKey = apiKey, musicOnly = true)
-                .filter { it.id != seed.id }
-                .take(limit)
-        }.getOrDefault(emptyList())
+        // 1. Prefer YouTube Data API v3 (type=video, videoCategoryId=10) when configured
+        val effectiveKey = apiKey.trim().ifBlank { BuildConfig.YOUTUBE_API_KEY }
+        if (effectiveKey.isNotBlank()) {
+            val apiQuery = when (mode) {
+                RadioMode.ARTIST -> "${seed.artist} similar artists official audio"
+                RadioMode.MIX -> "${seed.artist} ${seed.title} mix official audio"
+                RadioMode.SONG -> "${seed.title} ${seed.artist} similar song official audio"
+            }
+            runCatching {
+                searchYouTubeDataApi(apiQuery, limit + 8, region, effectiveKey)
+            }.getOrNull()?.let(::addUnique)
+        }
+
+        // 2. For Song Radio, also extract YouTube related music tracks via NewPipe
+        if (collected.size < limit && mode != RadioMode.ARTIST && seed.id.isNotBlank() && !seed.id.startsWith("spotify_")) {
+            val url = seed.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${seed.id}" }
+            runCatching {
+                val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+                info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .mapNotNull { it.toTrack() }
+            }.getOrNull()?.let(::addUnique)
+        }
+
+        // 3. Fallback search by artist / mood / region so endless playback never stalls
+        if (collected.size < limit) {
+            val fallbackQuery = if (mode == RadioMode.ARTIST) {
+                "${seed.artist} official audio"
+            } else {
+                "${seed.artist.ifBlank { seed.title }} official audio"
+            }
+            runCatching {
+                searchTracks(fallbackQuery, limit + 6, region = region, apiKey = apiKey, musicOnly = true)
+            }.getOrNull()?.let(::addUnique)
+        }
+
+        collected.take(limit)
+    }
+
+    suspend fun loadWrappedEditorial2026(
+        region: AppRegion = AppRegion.GLOBAL,
+        apiKey: String = "",
+    ): WrappedEditorial2026 = coroutineScope {
+        val tracksJob = async(Dispatchers.IO) {
+            runSafeSearch("top global songs 2026 official audio", 12, region, apiKey)
+        }
+        val artistsJob = async(Dispatchers.IO) {
+            runSafeSearch("most popular music artists 2026 official audio", 12, region, apiKey)
+        }
+        val videosJob = async(Dispatchers.IO) {
+            runSafeSearch("best official music video 2026", 12, region, apiKey)
+        }
+        WrappedEditorial2026(
+            topTracksGlobal = tracksJob.await(),
+            topArtistsGlobal = artistsJob.await(),
+            bestVideos2026 = videosJob.await(),
+        )
     }
 
     suspend fun fetchLyrics(track: Track): LyricsResult = withContext(Dispatchers.IO) {
@@ -569,6 +589,35 @@ class YouTubeRepository {
         val cleanArtist = cleanLyricsQuery(track.artist)
         if (cleanTitle.isBlank()) return@withContext LyricsResult(found = false)
 
+        // 1. Exact match via LRCLIB /api/get (free, no auth)
+        if (cleanArtist.isNotBlank() && cleanArtist != "Unknown Artist") {
+            val getUrl = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
+                .addQueryParameter("track_name", cleanTitle)
+                .addQueryParameter("artist_name", cleanArtist)
+                .build()
+            val exactReq = Request.Builder()
+                .url(getUrl)
+                .header("User-Agent", "Fahmusic-Android/1.1.4 (https://github.com/fahm-codes/Fahmusic)")
+                .build()
+            val exactObj = runCatching {
+                OkHttpDownloader.httpClient.newCall(exactReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val o = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                    val synced = o.get("syncedLyrics")?.takeIf { !it.isJsonNull }?.asString
+                    val plain = o.get("plainLyrics")?.takeIf { !it.isJsonNull }?.asString
+                    if (!synced.isNullOrBlank() || !plain.isNullOrBlank()) o else null
+                }
+            }.getOrNull()
+            if (exactObj != null) {
+                return@withContext LyricsResult(
+                    found = true,
+                    synced = parseLrc(exactObj.get("syncedLyrics")?.takeIf { !it.isJsonNull }?.asString.orEmpty()),
+                    plain = exactObj.get("plainLyrics")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                )
+            }
+        }
+
+        // 2. Fallback to /api/search
         val candidates = listOf(
             "https://lrclib.net/api/search".toHttpUrl().newBuilder()
                 .addQueryParameter("track_name", cleanTitle)

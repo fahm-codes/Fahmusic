@@ -23,22 +23,22 @@
   ];
 
   const THEMES = [
-    { id: "coral-sunset", name: "Coral Sunset", desc: "Warm coral & peach glow", swatch: "linear-gradient(135deg,#f43f5e,#ff6b6b,#ff9e68)", meta: "#0b0608", logo: "logo-coral-sunset.png" },
-    { id: "electric-indigo", name: "Electric Indigo", desc: "Midnight obsidian & indigo", swatch: "linear-gradient(135deg,#4f46e5,#6366f1,#818cf8)", meta: "#07070c", logo: "logo-electric-indigo.png" },
-    { id: "sunset-amber", name: "Sunset Amber", desc: "Golden amber & espresso", swatch: "linear-gradient(135deg,#b45309,#f59e0b,#fcd34d)", meta: "#0c0804", logo: "logo-sunset-amber.png" },
-    { id: "cobalt-tangerine", name: "Cobalt Tangerine", desc: "Electric blue & tangerine", swatch: "linear-gradient(135deg,#2563eb,#3b82f6,#f97316)", meta: "#050814", logo: "logo-cobalt-tangerine.png" },
+    { id: "coral-sunset", name: "Coral Sunset", desc: "Warm coral & peach glow", swatch: "linear-gradient(135deg,#f43f5e,#ff6b6b,#ff9e68)", meta: "#0b0608", logo: "logo-coral-sunset.png?v=19" },
+    { id: "electric-indigo", name: "Electric Indigo", desc: "Midnight obsidian & indigo", swatch: "linear-gradient(135deg,#4f46e5,#6366f1,#818cf8)", meta: "#07070c", logo: "logo-electric-indigo.png?v=19" },
+    { id: "sunset-amber", name: "Sunset Amber", desc: "Golden amber & espresso", swatch: "linear-gradient(135deg,#b45309,#f59e0b,#fcd34d)", meta: "#0c0804", logo: "logo-sunset-amber.png?v=19" },
+    { id: "cobalt-tangerine", name: "Cobalt Tangerine", desc: "Electric blue & tangerine", swatch: "linear-gradient(135deg,#2563eb,#3b82f6,#f97316)", meta: "#050814", logo: "logo-cobalt-tangerine.png?v=19" },
   ];
 
   function currentLogo() {
     return (THEMES.find((t) => t.id === state.settings.theme) || THEMES[0]).logo;
   }
 
-  const RADIO_LABELS = [
-    { id: "radio-bd-betar", title: "Bangladesh Betar", artist: "Live Radio • Dhaka", color: "#ff6b6b" },
-    { id: "radio-dhaka-fm", title: "Dhaka FM 90.4", artist: "Live Radio • Bangla", color: "#2E77D0" },
-    { id: "radio-bangla-hits", title: "Bangla Classic Hits", artist: "24/7 Radio", color: "#E13300" },
-    { id: "radio-lofi-chill", title: "Late Night Lo-Fi", artist: "Chill Beats", color: "#8D67AB" },
-  ];
+  const WRAPPED_GRADIENTS = {
+    purple: "linear-gradient(135deg,#a855f7,#60a5fa)",
+    blue: "linear-gradient(135deg,#3b82f6,#4ade80)",
+    green: "linear-gradient(135deg,#4ade80,#facc15)",
+    yellow: "linear-gradient(135deg,#facc15,#a855f7)",
+  };
 
   const SECTION_ENGLISH = {
     "বাংলা জনপ্রিয় গান": "Made For You",
@@ -70,6 +70,10 @@
     activePlaylistId: null,
     homeData: null,
     audiobooks: null,
+    wrappedEditorial: null,
+    radioMode: "song",
+    radioSeedLabel: "",
+    radioTracks: [],
     searchResults: [],
     playlists: loadJSON(STORAGE_KEYS.playlists, []),
     liked: loadJSON(STORAGE_KEYS.liked, []),
@@ -226,8 +230,6 @@
       const res = await fetch(apiUrl(`/api/home?region=${encodeURIComponent(state.settings.region || "BD")}`));
       if (!res.ok) throw new Error();
       state.homeData = await res.json();
-      const stations = (state.homeData.radio_stations || []).map((s, i) => ({ ...s, ...(RADIO_LABELS[i] || {}) }));
-      renderRadioStations(stations);
       renderHomeSections(state.homeData.sections || []);
       applyHomeFilter();
     } catch {
@@ -254,28 +256,231 @@
     }
   }
 
-  function renderWrapped() {
+  async function loadAutoRadioTab(seedTrack = null, mode = null) {
+    const box = $("radioAutoContainer");
+    if (!box) return;
+    if (mode) state.radioMode = mode;
+    const seed = seedTrack || state.currentTrack || state.recent[0] || state.homeData?.sections?.[0]?.tracks?.[0] || null;
+    const seedLabel = state.radioMode === "artist"
+      ? (seed?.artist || "Global Artists")
+      : (seed?.title || "Your Personalized Mix");
+    state.radioSeedLabel = seedLabel;
+    box.innerHTML = `
+      <div class="radio-hero-card">
+        <div class="small muted" style="font-weight:700;letter-spacing:0.06em">AUTO-GENERATED RADIO</div>
+        <h3 style="margin-top:4px">${state.radioMode === "artist" ? "Artist Radio" : "Song Radio"}: ${esc(seedLabel)}</h3>
+        <p class="muted small" style="margin-top:4px">Endless single-track queue tuned to your seed &amp; taste. Covers, live &amp; long mixes filtered out.</p>
+        <div class="radio-mode-row">
+          <button class="sp-pill ${state.radioMode === "song" ? "active" : ""}" id="rmSongBtn">Song Radio</button>
+          <button class="sp-pill ${state.radioMode === "artist" ? "active" : ""}" id="rmArtistBtn">Artist Radio</button>
+          <button class="sp-green-btn" id="rmStartBtn" style="margin-left:auto">Start Radio</button>
+        </div>
+      </div>
+      <div id="radioAutoList"><div class="loading-box">Generating similar tracks...</div></div>`;
+    $("rmSongBtn").onclick = () => loadAutoRadioTab(seed, "song");
+    $("rmArtistBtn").onclick = () => loadAutoRadioTab(seed, "artist");
+    $("rmStartBtn").onclick = () => {
+      if (state.radioTracks.length) playFromList(state.radioTracks, 0);
+      else loadAutoRadioTab(seed, state.radioMode);
+    };
+    try {
+      const qs = new URLSearchParams({
+        seed_id: seed?.id && !seed.id.startsWith("spotify_") ? seed.id : "",
+        q: seed?.title || "",
+        artist: seed?.artist || "",
+        mode: state.radioMode,
+        region: state.settings.region || "BD",
+        limit: "18",
+      });
+      const res = await fetch(apiUrl(`/api/radio/auto?${qs.toString()}`));
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      state.radioTracks = data.tracks || [];
+      const listEl = $("radioAutoList");
+      if (listEl) renderTrackList(listEl, state.radioTracks, { showDownload: true, showAdd: true });
+    } catch {
+      const listEl = $("radioAutoList");
+      if (listEl) listEl.innerHTML = `<div class="empty-state"><p>Could not generate radio queue right now.</p></div>`;
+    }
+  }
+
+  function inferTopGenres() {
+    const text = state.recent.map((t) => `${t.title} ${t.artist}`).join(" ").toLowerCase();
+    const pairs = [
+      ["Bangla Indie & Rock", /bagdhara|warfaze|shironamhin|odd signature|shunno|ashes|bangla/g],
+      ["Pop & Crossover", /weeknd|dua lipa|bruno|ariana|billie|pop/g],
+      ["Hindi & OSTs", /arijit|pritam|vishal|anuv|hindi|bollywood/g],
+      ["Coke Studio & Fusion", /coke studio|jhol|kaavish|atif|pakistan/g],
+    ];
+    const ranked = pairs.map(([g, re]) => [g, (text.match(re) || []).length]).filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]);
+    return ranked.length ? ranked.map((x) => x[0]) : ["Bangla Indie", "Global Pop", "Melodic Fusion"];
+  }
+
+  function openWrappedStory(startSlide = 0) {
+    const s = computeStats();
+    const genres = inferTopGenres();
+    const slides = [
+      { tag: "YOUR 2026 WRAPPED", title: "Ready for your year in sound?", body: `<p style="opacity:0.86;margin-top:8px">Every track, repeat, and late-night session tracked privately on your device.</p>` },
+      { tag: "LISTENING TIME", title: `${s.minutes} minutes`, body: `<p style="font-size:1.15rem;font-weight:700;margin-top:6px">${s.playedCount} songs played</p><p class="small" style="opacity:0.8;margin-top:6px">${s.likedCount} liked • ${s.downloadCount} offline downloads</p>` },
+      { tag: "YOUR TOP SONGS 2026", title: s.topTracks[0]?.title || "Start playing!", body: s.topTracks.length ? s.topTracks.slice(0, 5).map((t, i) => `<div style="margin-top:6px;font-size:0.88rem"><strong>${i + 1}.</strong> ${esc(t.title)} <span style="opacity:0.7">— ${esc(t.artist)}</span></div>`).join("") : `<p class="small" style="opacity:0.8">Play tracks to build your Top Songs 2026.</p>` },
+      { tag: "YOUR TOP ARTISTS", title: s.topArtists[0]?.[0] || "Discovering your sound", body: s.topArtists.length ? s.topArtists.slice(0, 5).map(([a, c], i) => `<div style="margin-top:6px;font-size:0.9rem"><strong>#${i + 1}</strong> ${esc(a)} <span style="opacity:0.7">(${c})</span></div>`).join("") : `<p class="small" style="opacity:0.8">Your top artists appear here automatically.</p>` },
+      { tag: "TOP GENRES", title: genres[0], body: genres.map((g, i) => `<div style="margin-top:6px;font-size:0.9rem"><strong>${i + 1}.</strong> ${esc(g)}</div>`).join("") },
+      { tag: "FAHMUSIC 2026", title: `${s.minutes} min • ${s.playedCount} plays`, body: `<p class="small" style="opacity:0.85;margin-top:8px">Top genre: ${esc(genres[0])}. Keep listening to grow your Wrapped!</p>` },
+    ];
+    let idx = startSlide;
+    let paused = false;
+    let autoTimer = null;
+    const clearAuto = () => { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } };
+    const scheduleAuto = () => {
+      clearAuto();
+      if (paused || $("dialogModal").hidden) return;
+      autoTimer = setTimeout(() => {
+        if ($("dialogModal").hidden) return;
+        if (idx < slides.length - 1) { idx += 1; draw(); }
+      }, 5000);
+    };
+    const draw = () => {
+      const cur = slides[idx];
+      openDialog("Your 2026 Wrapped", `
+        <div class="wrapped-story-card">
+          <div>
+            <div class="story-bars">${slides.map((_, i) => `<div class="story-bar ${i < idx ? "done" : i === idx ? `active ${paused ? "paused" : ""}` : ""}"></div>`).join("")}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div class="small" style="font-weight:800;letter-spacing:0.08em;opacity:0.85">${cur.tag}</div>
+              <button type="button" class="text-white-btn" id="stPauseBtn" style="font-size:0.74rem;color:#fff;opacity:0.85">${paused ? "Resume" : "Pause"}</button>
+            </div>
+            <h2 style="font-size:1.5rem;font-weight:900;margin-top:10px;line-height:1.15">${esc(cur.title)}</h2>
+            <div style="margin-top:10px">${cur.body}</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px">
+            <button class="sp-outline-btn" id="stPrev" style="color:#fff;border-color:rgba(255,255,255,0.35)" ${idx === 0 ? "disabled" : ""}>Prev</button>
+            <span class="small" style="opacity:0.75">${idx + 1} / ${slides.length}</span>
+            <button class="wrapped-lets-go" id="stNext">${idx === slides.length - 1 ? "Done" : "Next"}</button>
+          </div>
+        </div>`, () => {
+        $("stPrev").onclick = () => { if (idx > 0) { idx -= 1; draw(); } };
+        $("stNext").onclick = () => { clearAuto(); if (idx < slides.length - 1) { idx += 1; draw(); } else closeDialog(); };
+        $("stPauseBtn").onclick = () => { paused = !paused; draw(); };
+        scheduleAuto();
+      });
+    };
+    draw();
+  }
+
+  function openWrappedPartyDialog() {
+    const s = computeStats();
+    const code = `WRAP-${String(s.minutes + s.playedCount * 7).padStart(3, "0")}-${(state.settings.region || "BD")}`;
+    openDialog("Wrapped Party", `
+      <div class="wrapped-story-card" style="min-height:220px">
+        <div>
+          <div class="small" style="font-weight:800;opacity:0.8">LISTEN &amp; COMPARE</div>
+          <h3 style="margin-top:6px;font-size:1.3rem">Challenge a friend</h3>
+          <p class="small" style="opacity:0.85;margin-top:6px">Share your 2026 Wrapped code and compare listening minutes, top artists &amp; overlap.</p>
+          <div style="margin-top:14px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.12);font-weight:800">${code} • ${s.minutes} min</div>
+        </div>
+        <div style="text-align:right;margin-top:14px">
+          <button class="wrapped-lets-go" id="copyPartyBtn">Copy Party Code</button>
+        </div>
+      </div>`, () => {
+      $("copyPartyBtn").onclick = () => {
+        navigator.clipboard?.writeText(`Join my Fahmusic 2026 Wrapped Party! Code: ${code}`).catch(() => {});
+        toast("Wrapped Party code copied!");
+      };
+    });
+  }
+
+  function openEditorBucket(title, tracks) {
+    openDialog(title, `<div id="editorBucketList"></div>`, () => {
+      renderTrackList($("editorBucketList"), tracks || [], { showDownload: true, showAdd: true });
+    });
+  }
+
+  async function loadWrappedEditorial() {
+    if (state.wrappedEditorial) return state.wrappedEditorial;
+    try {
+      const res = await fetch(apiUrl(`/api/wrapped/2026?region=${encodeURIComponent(state.settings.region || "BD")}`));
+      if (!res.ok) throw new Error();
+      state.wrappedEditorial = await res.json();
+    } catch {
+      state.wrappedEditorial = { top_tracks_global: [], top_artists_global: [], best_videos_2026: [] };
+    }
+    return state.wrappedEditorial;
+  }
+
+  async function renderWrapped() {
     const s = computeStats();
     const el = $("wrappedSection");
+    const quickCards = [
+      { label: "Your Wrapped", icon: "★", grad: WRAPPED_GRADIENTS.purple, action: () => openWrappedStory(0) },
+      { label: "Wrapped Party", icon: "◎", grad: WRAPPED_GRADIENTS.blue, action: openWrappedPartyDialog },
+      { label: "Your Top Songs 2026", icon: "♫", grad: WRAPPED_GRADIENTS.green, action: () => openEditorBucket("Your Top Songs 2026", s.topTracks) },
+      { label: "2026 in Music", icon: "✦", grad: WRAPPED_GRADIENTS.yellow, action: () => openWrappedStory(2) },
+      { label: "Top Tracks of 2026 Global", icon: "1", grad: WRAPPED_GRADIENTS.blue, action: () => openEditorBucket("Top Tracks of 2026 Global", state.wrappedEditorial?.top_tracks_global || []) },
+      { label: "Top Artists of 2026 Global", icon: "A", grad: WRAPPED_GRADIENTS.purple, action: () => openEditorBucket("Top Artists of 2026 Global", state.wrappedEditorial?.top_artists_global || []) },
+      { label: "Best Videos of 2026", icon: "▶", grad: WRAPPED_GRADIENTS.green, span2: true, action: () => openEditorBucket("Best Videos of 2026", state.wrappedEditorial?.best_videos_2026 || []) },
+    ];
     el.innerHTML = `
-      <div class="wrapped-hero">
-        <div class="small" style="font-weight:700;opacity:0.8">FAHMUSIC WRAPPED</div>
-        <h2>Your Listening Story</h2>
-        <p style="margin-top:6px;font-weight:500">${s.playedCount} songs played • ~${s.minutes} min listened</p>
-      </div>
-      <div class="stats-grid">
-        <div class="stat-box"><div class="stat-num">${s.playedCount}</div><div class="muted small">Songs played</div></div>
-        <div class="stat-box"><div class="stat-num">${s.likedCount}</div><div class="muted small">Liked songs</div></div>
-        <div class="stat-box"><div class="stat-num">${s.playlistCount}</div><div class="muted small">Playlists</div></div>
-        <div class="stat-box"><div class="stat-num">${s.downloadCount}</div><div class="muted small">Downloads</div></div>
-      </div>
-      <div class="section-head"><h2>Top Artists</h2></div>
-      <div class="update-list" style="margin-bottom:18px">
-        ${s.topArtists.length ? s.topArtists.map(([a, c], i) => `<div class="update-card" style="flex-direction:row;justify-content:space-between;align-items:center"><span><strong>#${i + 1}</strong> ${esc(a)}</span><span class="muted small">${c} plays</span></div>`).join("") : `<p class="muted small">Play some songs to see your Wrapped artists.</p>`}
-      </div>
-      <div class="section-head"><h2>Top Songs</h2></div>
-      <div id="wrappedTracks"></div>`;
-    renderTrackList($("wrappedTracks"), s.topTracks, { showDownload: true, showAdd: true });
+      <div class="wrapped-surface">
+        <div class="wrapped-quick-grid">
+          ${quickCards.map((c, i) => `
+            <button class="wrapped-quick-card ${c.span2 ? "span-2" : ""}" data-wq="${i}">
+              <span class="wrapped-quick-thumb" style="background:${c.grad}">${c.icon}</span>
+              <span>${esc(c.label)}</span>
+            </button>`).join("")}
+        </div>
+
+        <div class="wrapped-hero-2026">
+          <div class="small" style="font-weight:800;letter-spacing:0.08em;color:#d8b4fe">2026 WRAPPED</div>
+          <h2>Your 2026 Wrapped</h2>
+          <p>Dive into your year in listening.</p>
+          <button class="wrapped-lets-go" id="btnWrappedLetsGo">Let's go</button>
+        </div>
+
+        <div class="section-head" style="margin-bottom:10px"><h2 style="color:#fff;font-size:1.15rem">Made for you</h2></div>
+        <div class="wrapped-made-row" style="margin-bottom:20px">
+          <button class="wrapped-made-card" id="btnMadeParty">
+            <div class="wrapped-made-art" style="background:${WRAPPED_GRADIENTS.blue}">◎</div>
+            <strong style="font-size:0.86rem">Wrapped Party</strong>
+            <div class="small" style="color:rgba(255,255,255,0.65);margin-top:2px">Compare listening stats</div>
+          </button>
+          <button class="wrapped-made-card" id="btnMadeTopSongs">
+            <div class="wrapped-made-art" style="background:${WRAPPED_GRADIENTS.green}">♫</div>
+            <strong style="font-size:0.86rem">Your Top Songs 2026</strong>
+            <div class="small" style="color:rgba(255,255,255,0.65);margin-top:2px">${s.topTracks.length} local top tracks</div>
+          </button>
+        </div>
+
+        <div class="section-head" style="margin-bottom:10px"><h2 style="color:#fff;font-size:1.15rem">Our Editors on 2026 in Music</h2></div>
+        <div class="wrapped-editors-row" id="wrappedEditorsRow">
+          <button class="wrapped-editor-card" data-ed="top_tracks_global" style="background:radial-gradient(circle at 20% 20%,#60a5fa,transparent 65%),#11121a">
+            <strong>Top Tracks of 2026 Global</strong>
+            <small id="edCountTracks">Loading...</small>
+          </button>
+          <button class="wrapped-editor-card" data-ed="top_artists_global" style="background:radial-gradient(circle at 80% 18%,#c084fc,transparent 65%),#14101c">
+            <strong>Top Artists of 2026 Global</strong>
+            <small id="edCountArtists">Loading...</small>
+          </button>
+          <button class="wrapped-editor-card" data-ed="best_videos_2026" style="background:radial-gradient(circle at 30% 82%,#4ade80,transparent 62%),radial-gradient(circle at 85% 20%,#facc15,transparent 50%),#101614">
+            <strong>Best Videos of 2026</strong>
+            <small id="edCountVideos">Loading...</small>
+          </button>
+        </div>
+      </div>`;
+
+    el.querySelectorAll("[data-wq]").forEach((b) => { b.onclick = () => quickCards[Number(b.dataset.wq)].action(); });
+    $("btnWrappedLetsGo").onclick = () => openWrappedStory(0);
+    $("btnMadeParty").onclick = openWrappedPartyDialog;
+    $("btnMadeTopSongs").onclick = () => openEditorBucket("Your Top Songs 2026", s.topTracks);
+
+    const editorial = await loadWrappedEditorial();
+    if ($("edCountTracks")) $("edCountTracks").textContent = `${(editorial.top_tracks_global || []).length} tracks`;
+    if ($("edCountArtists")) $("edCountArtists").textContent = `${(editorial.top_artists_global || []).length} tracks`;
+    if ($("edCountVideos")) $("edCountVideos").textContent = `${(editorial.best_videos_2026 || []).length} videos`;
+    el.querySelectorAll("[data-ed]").forEach((b) => {
+      const k = b.dataset.ed;
+      const titles = { top_tracks_global: "Top Tracks of 2026 Global", top_artists_global: "Top Artists of 2026 Global", best_videos_2026: "Best Videos of 2026" };
+      b.onclick = () => openEditorBucket(titles[k], editorial[k] || []);
+    });
   }
 
   function renderStats() {
@@ -327,9 +532,11 @@
       $("quickGrid").style.display = f === "all" ? "grid" : "none";
       const homeLib = $("homeLibrarySection");
       if (homeLib) homeLib.hidden = !(f === "all" && state.playlists.length > 0);
-      $("radioSection").style.display = (f === "all" || f === "radio") ? "block" : "none";
+      $("radioSection").hidden = f !== "radio";
+      $("radioSection").style.display = f === "radio" ? "block" : "none";
       $("homeSectionsContainer").style.display = (f === "all" || f === "music") ? "block" : "none";
       if (f === "all") renderHomeLibrary();
+      if (f === "radio") loadAutoRadioTab();
     } else if (f === "audiobooks") {
       loadAudiobooks();
     } else if (f === "wrapped") {
@@ -464,19 +671,7 @@
     el.querySelectorAll("[data-qidx]").forEach((b) => { b.onclick = () => tiles[Number(b.dataset.qidx)].action(); });
   }
 
-  function renderRadioStations(stations) {
-    const el = $("radioStationsGrid");
-    el.innerHTML = stations.map((s, i) => `
-      <article class="sp-card" data-sidx="${i}">
-        <div class="sp-radio-art" style="background:linear-gradient(135deg,${esc(s.color || "var(--accent)")},var(--bg-top))">
-          <span class="sp-live-tag">LIVE</span>
-          <span class="sp-radio-icon">◉</span>
-        </div>
-        <div class="sp-card-title">${esc(s.title)}</div>
-        <div class="muted small ellipsis">${esc(s.artist)}</div>
-      </article>`).join("");
-    el.querySelectorAll("[data-sidx]").forEach((c) => { c.onclick = () => playLiveStation(stations[Number(c.dataset.sidx)]); });
-  }
+  function renderRadioStations() { /* live FM removed; auto radio renders inside Radio tab */ }
 
   function renderHomeSections(sections) {
     const el = $("homeSectionsContainer");
@@ -548,6 +743,7 @@
           <div class="muted small ellipsis">${esc(t.artist)}${offline ? " • Offline" : ""}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</div>
         </div>
         <div class="track-actions">
+          <button class="icon-btn" data-act="radio" title="Start Radio">◉</button>
           <button class="icon-btn ${liked ? "active" : ""}" data-act="like">${liked ? "♥" : "♡"}</button>
           ${opts.showDownload !== false ? `<button class="icon-btn" data-act="download">↓</button>` : ""}
           ${opts.showAdd !== false ? `<button class="icon-btn" data-act="add">+</button>` : ""}
@@ -564,7 +760,8 @@
         if (actBtn) {
           e.stopPropagation();
           const act = actBtn.dataset.act;
-          if (act === "like") toggleLike(track);
+          if (act === "radio") { startSongRadio(track); return; }
+          else if (act === "like") toggleLike(track);
           else if (act === "download") downloadTrack(track);
           else if (act === "add") openAddToPlaylistDialog(track);
           else if (act === "remove" && opts.onRemove) opts.onRemove(track, idx);
@@ -606,36 +803,36 @@
       else { audio.src = apiUrl(`/api/stream/${encodeURIComponent(playableTrack.id)}`); }
       await audio.play(); updatePlayButtons();
       fetchLyrics(playableTrack);
-      if (state.settings.autoRadio && state.queue.length - state.queueIndex <= 2) fetchRadioQueue(playableTrack, false);
+      if (state.settings.autoRadio && state.queue.length - state.queueIndex <= 3) fetchRadioQueue(playableTrack, false);
     } catch (error) {
       toast(error instanceof Error ? error.message : "Could not play this track.");
       updatePlayButtons();
     }
   }
-  async function playLiveStation(station) {
-    state.isLiveRadio = true; revokeObjectUrl();
-    state.currentTrack = { id: station.id, title: station.title, artist: station.artist, duration: 0, thumbnail: currentLogo(), isRadio: true };
-    state.queue = [state.currentTrack]; state.queueIndex = 0;
-    updatePlayerUI(); renderQueue();
-    const urls = [station.stream_url, ...(station.fallback_urls || [])].filter(Boolean);
-    let played = false;
-    for (const url of urls) {
-      try {
-        audio.src = url;
-        await audio.play();
-        toast(`Live Radio: ${station.title}`);
-        played = true;
-        break;
-      } catch { /* try next fallback */ }
-    }
-    if (!played) toast("Station unavailable right now.");
-    updatePlayButtons();
+  async function startSongRadio(seedTrack, mode = "song") {
+    if (!seedTrack) return;
+    state.radioMode = mode;
+    toast(`Starting ${mode === "artist" ? "Artist" : "Song"} Radio: ${mode === "artist" ? seedTrack.artist : seedTrack.title}`);
+    state.queue = [seedTrack];
+    state.queueIndex = 0;
+    await playTrack(seedTrack);
+    await fetchRadioQueue(seedTrack, true, mode);
   }
-  async function fetchRadioQueue(seedTrack, replace = false) {
-    if (!seedTrack || seedTrack.isRadio || state.radioLoading) return;
+  async function fetchRadioQueue(seedTrack, replace = false, mode = state.radioMode) {
+    if (!seedTrack || state.radioLoading) return;
     state.radioLoading = true;
     try {
-      const res = await fetch(apiUrl(`/api/radio/${encodeURIComponent(seedTrack.id)}?limit=15&q=${encodeURIComponent(seedTrack.title)}`));
+      const exclude = replace ? "" : state.queue.map((t) => t.id).join(",");
+      const qs = new URLSearchParams({
+        seed_id: seedTrack.id && !seedTrack.id.startsWith("spotify_") ? seedTrack.id : "",
+        q: seedTrack.title || "",
+        artist: seedTrack.artist || "",
+        mode: mode || "song",
+        region: state.settings.region || "BD",
+        limit: "15",
+        exclude,
+      });
+      const res = await fetch(apiUrl(`/api/radio/auto?${qs.toString()}`));
       if (!res.ok) return;
       const data = await res.json();
       const existing = new Set(state.queue.map((t) => t.id));
@@ -695,20 +892,33 @@
   async function fetchLyrics(track) {
     state.lyricsLines = []; state.lyricsPlain = ""; state.activeLyricIdx = -1;
     $("lyricsContainer").innerHTML = `<p class="muted">Loading lyrics...</p>`;
+    if ($("inlineLyricsContainer")) $("inlineLyricsContainer").innerHTML = `<p class="muted small">Loading lyrics...</p>`;
     try {
       const res = await fetch(apiUrl(`/api/lyrics?title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist || "")}`));
       const data = await res.json();
-      if (!data.found) { $("lyricsContainer").innerHTML = `<p class="muted">No lyrics found.</p>`; return; }
+      if (!data.found) {
+        $("lyricsContainer").innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
+        if ($("inlineLyricsContainer")) $("inlineLyricsContainer").innerHTML = `<p class="muted small">Lyrics not available for this track</p>`;
+        return;
+      }
       state.lyricsLines = parseLrc(data.syncedLyrics); state.lyricsPlain = data.plainLyrics || ""; renderLyrics();
-    } catch { $("lyricsContainer").innerHTML = `<p class="muted">Could not load lyrics.</p>`; }
+    } catch {
+      $("lyricsContainer").innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
+      if ($("inlineLyricsContainer")) $("inlineLyricsContainer").innerHTML = `<p class="muted small">Lyrics not available for this track</p>`;
+    }
   }
   function renderLyrics() {
-    const el = $("lyricsContainer");
-    if (state.lyricsLines.length) {
-      el.innerHTML = state.lyricsLines.map((l) => `<div class="lyric-line" data-ltime="${l.time}">${esc(l.text)}</div>`).join("");
-      el.querySelectorAll(".lyric-line").forEach((n) => { n.onclick = () => { audio.currentTime = Number(n.dataset.ltime); }; });
-    } else if (state.lyricsPlain) { el.innerHTML = state.lyricsPlain.split("\n").map((l) => `<div class="lyric-line active">${esc(l || " ")}</div>`).join(""); }
-    else { el.innerHTML = `<p class="muted">No lyrics available.</p>`; }
+    const targets = [$("lyricsContainer"), $("inlineLyricsContainer")].filter(Boolean);
+    targets.forEach((el) => {
+      if (state.lyricsLines.length) {
+        el.innerHTML = state.lyricsLines.map((l) => `<div class="lyric-line" data-ltime="${l.time}">${esc(l.text)}</div>`).join("");
+        el.querySelectorAll(".lyric-line").forEach((n) => { n.onclick = () => { audio.currentTime = Number(n.dataset.ltime); }; });
+      } else if (state.lyricsPlain) {
+        el.innerHTML = state.lyricsPlain.split("\n").map((l) => `<div class="lyric-line active">${esc(l || " ")}</div>`).join("");
+      } else {
+        el.innerHTML = `<p class="muted">Lyrics not available for this track</p>`;
+      }
+    });
   }
   function syncLyricsHighlight(t) {
     if (!state.lyricsLines.length) return;
@@ -716,9 +926,11 @@
     for (let i = 0; i < state.lyricsLines.length; i++) { if (t >= state.lyricsLines[i].time) idx = i; else break; }
     if (idx === state.activeLyricIdx) return;
     state.activeLyricIdx = idx;
-    const nodes = $("lyricsContainer").querySelectorAll(".lyric-line");
-    nodes.forEach((n, i) => n.classList.toggle("active", i === idx));
-    if (idx >= 0 && nodes[idx]) nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+    [$("lyricsContainer"), $("inlineLyricsContainer")].filter(Boolean).forEach((box) => {
+      const nodes = box.querySelectorAll(".lyric-line");
+      nodes.forEach((n, i) => n.classList.toggle("active", i === idx));
+      if (idx >= 0 && nodes[idx]) nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+    });
   }
 
   // ---------- Library / Playlists / Collab / Blend ----------
@@ -804,7 +1016,7 @@
     const el = $("playlistDetailContainer");
     el.innerHTML = `
       <div class="sp-top-bar" style="margin-bottom:4px">
-        <button class="icon-btn" id="plBackBtn" style="color:#fff">←</button>
+        <button class="icon-btn" id="plBackBtn" style="color:var(--text)">←</button>
         <div style="margin-left:auto;display:flex;gap:4px">
           ${pl.inviteCode ? `<button class="text-green-btn" id="plCopyCodeBtn">Copy code</button>` : ""}
           <button class="icon-btn" id="plRenameBtn">✎</button>
@@ -1097,8 +1309,8 @@
     $("sheetShuffleBtn").classList.toggle("active", state.shuffle);
     $("sheetRepeatBtn").textContent = state.repeat === "one" ? "↻₁" : "↻";
     $("sheetRepeatBtn").classList.toggle("active", state.repeat !== "off");
-    $("sheetRadioBtn").textContent = state.settings.autoRadio ? "Radio ON" : "Radio OFF";
     $("sheetRadioBtn").classList.toggle("active", state.settings.autoRadio);
+    $("sheetRadioBtn").title = state.settings.autoRadio ? "Auto Radio ON" : "Auto Radio OFF";
   }
   function highlightPlayingRows() {
     const id = state.currentTrack && state.currentTrack.id;
@@ -1182,6 +1394,7 @@
       $("settingAutoRadio").checked = state.settings.autoRadio; updateControlStates(); toast(state.settings.autoRadio ? "Autoplay ON" : "Autoplay OFF");
     };
     $("btnRefreshRadio").onclick = () => fetchRadioQueue(state.currentTrack, true);
+    $("btnRadioRefreshTop")?.addEventListener("click", () => loadAutoRadioTab(state.currentTrack, state.radioMode));
     $("sheetDownloadBtn").onclick = () => downloadTrack(state.currentTrack);
     $("sheetPlaylistBtn").onclick = () => openAddToPlaylistDialog(state.currentTrack);
     $("openNowPlayingBtn").onclick = () => { $("nowPlayingModal").hidden = false; switchSheetTab("player"); };

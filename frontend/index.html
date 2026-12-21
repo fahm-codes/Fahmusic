@@ -27,8 +27,8 @@
             <button class="sp-pill active" data-home-filter="all">All</button>
             <button class="sp-pill" data-home-filter="music">Music</button>
             <button class="sp-pill" data-home-filter="radio">Radio</button>
+            <button class="sp-pill wrapped-pill" data-home-filter="wrapped">Wrapped</button>
             <button class="sp-pill" data-home-filter="audiobooks">Audiobooks</button>
-            <button class="sp-pill" data-home-filter="wrapped">Wrapped</button>
           </div>
         </header>
 
@@ -43,9 +43,12 @@
             <div class="h-scroll" id="homeLibraryGrid"></div>
           </div>
 
-          <div class="section-block" id="radioSection">
-            <div class="section-head"><h2>Live Radio</h2></div>
-            <div class="h-scroll" id="radioStationsGrid"></div>
+          <div class="section-block" id="radioSection" hidden>
+            <div class="section-head">
+              <h2>Auto Radio</h2>
+              <button class="text-green-btn" id="btnRadioRefreshTop">Refresh</button>
+            </div>
+            <div id="radioAutoContainer"></div>
           </div>
 
           <div id="homeSectionsContainer">
@@ -112,7 +115,7 @@
       <!-- HISTORY (RECENTS) -->
       <section class="view" id="view-history">
         <header class="sp-top-bar">
-          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
           <h1 class="page-title" style="flex:1">Recents</h1>
           <button class="text-muted-btn" id="btnClearHistoryTop">Clear</button>
         </header>
@@ -154,7 +157,7 @@
       <!-- PROFILE SUB-VIEWS: STATS / UPDATES / MESSAGES -->
       <section class="view" id="view-stats">
         <header class="sp-top-bar">
-          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
           <h1 class="page-title">Listening stats</h1>
         </header>
         <div id="statsContainer"></div>
@@ -162,7 +165,7 @@
 
       <section class="view" id="view-updates">
         <header class="sp-top-bar">
-          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
           <h1 class="page-title">Your updates</h1>
         </header>
         <div class="update-list">
@@ -186,7 +189,7 @@
 
       <section class="view" id="view-messages">
         <header class="sp-top-bar">
-          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
           <h1 class="page-title">Messages</h1>
         </header>
         <div id="messagesContainer"></div>
@@ -195,7 +198,7 @@
       <!-- SETTINGS AND PRIVACY -->
       <section class="view" id="view-settings">
         <header class="sp-top-bar">
-          <button class="icon-btn" data-nav="home" style="color:#fff">←</button>
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
           <h1 class="page-title">Settings and privacy</h1>
           <span class="status-dot" id="serverStatus" style="margin-left:auto" title="Server status"></span>
         </header>
@@ -400,17 +403,19 @@
       </div>
 
       <div class="sheet-body" id="sheetTabPlayer">
-        <img id="sheetThumb" class="sheet-art" src="logo-mark.png" alt="" />
+        <div class="sheet-art-wrap">
+          <img id="sheetThumb" class="sheet-art" src="logo-mark.png" alt="Album art" />
+        </div>
         <div class="sheet-info">
           <div style="min-width:0;flex:1">
             <h2 id="sheetTitle" class="ellipsis">Not playing</h2>
             <p id="sheetArtist" class="muted ellipsis">Fahmusic</p>
           </div>
-          <button class="icon-btn big" id="sheetLikeBtn">♡</button>
+          <button class="icon-btn big" id="sheetLikeBtn" title="Like">♡</button>
         </div>
 
         <div class="sheet-seek">
-          <input type="range" id="sheetSeekBar" min="0" max="100" value="0" step="0.1" />
+          <input type="range" id="sheetSeekBar" min="0" max="100" value="0" step="0.1" aria-label="Seek" />
           <div class="sheet-times">
             <span id="sheetCurrentTime">0:00</span>
             <span id="sheetDurationTime">0:00</span>
@@ -418,19 +423,44 @@
         </div>
 
         <div class="sheet-controls">
-          <button class="icon-btn" id="sheetShuffleBtn">⇄</button>
-          <button class="icon-btn big" id="sheetPrevBtn">⏮</button>
-          <button class="white-play-circle" id="sheetPlayBtn">▶</button>
-          <button class="icon-btn big" id="sheetNextBtn">⏭</button>
-          <button class="icon-btn" id="sheetRepeatBtn">↻</button>
+          <button class="icon-btn" id="sheetShuffleBtn" title="Shuffle">⇄</button>
+          <button class="icon-btn big" id="sheetPrevBtn" title="Previous">⏮</button>
+          <button class="white-play-circle" id="sheetPlayBtn" title="Play or Pause">▶</button>
+          <button class="icon-btn big" id="sheetNextBtn" title="Next">⏭</button>
+          <button class="icon-btn" id="sheetRepeatBtn" title="Repeat">↻</button>
         </div>
 
-        <div class="sheet-utils">
-          <button class="util-btn" id="sheetRadioBtn">Radio ON</button>
-          <button class="util-btn" id="sheetDownloadBtn">↓ Save</button>
-          <button class="util-btn" id="sheetPlaylistBtn">+ Add</button>
-          <button class="util-btn" data-sheet-tab="lyrics">Lyrics</button>
-          <button class="util-btn" data-sheet-tab="queue">Queue</button>
+        <div class="sheet-utils-row">
+          <button class="np-icon-action" id="sheetRadioBtn" title="Autoplay Radio">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="2.2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13" stroke-linecap="round"/></svg>
+            <span>Radio</span>
+          </button>
+          <button class="np-icon-action" id="sheetDownloadBtn" title="Save offline">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Save</span>
+          </button>
+          <button class="np-icon-action" id="sheetPlaylistBtn" title="Add to playlist">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+            <span>Add</span>
+          </button>
+          <button class="np-icon-action" data-sheet-tab="lyrics" title="Synced Lyrics">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 11h12M4 16h8" stroke-linecap="round"/><circle cx="17.5" cy="16" r="2.5"/></svg>
+            <span>Lyrics</span>
+          </button>
+          <button class="np-icon-action" data-sheet-tab="queue" title="Queue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h12M4 12h12M4 17h8M19 14v6m0-6-2 2m2-2 2 2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Queue</span>
+          </button>
+        </div>
+
+        <div class="inline-lyrics-card" id="inlineLyricsCard">
+          <div class="inline-lyrics-head">
+            <span>Lyrics</span>
+            <button type="button" class="text-green-btn" data-sheet-tab="lyrics">Expand</button>
+          </div>
+          <div id="inlineLyricsContainer" class="inline-lyrics-lines">
+            <p class="muted small">Lyrics not available for this track</p>
+          </div>
         </div>
       </div>
 

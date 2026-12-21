@@ -58,6 +58,7 @@ NEGATIVE_MUSIC_KEYWORDS = (
     "playlist", "1 hour", "2 hour", "3 hour", "lesson", "grammar",
     "tutorial", "explained", "lecture", "syllabus", "class ", "chapter ",
     "byakoron", "ব্যাকরণ", "সমাস", "ক্লাস",
+    "short film", "natok", "telefilm", "drama", "web series", "vlog", "prank",
 )
 
 REGIONAL_TRENDING: dict[str, tuple[str, str]] = {
@@ -74,47 +75,15 @@ REGIONAL_TRENDING: dict[str, tuple[str, str]] = {
     "GLOBAL": ("Global Top Hits", "global top music hits official audio"),
 }
 
-RADIO_STATIONS = [
-    {
-        "id": "radio-bd-betar",
-        "title": "Bangladesh Betar",
-        "artist": "Live Radio • Dhaka",
-        "stream_url": "https://stream.zeno.fm/8sn7cac604zuv",
-        "fallback_urls": [],
-        "color": "#ff6b6b",
-    },
-    {
-        "id": "radio-dhaka-fm",
-        "title": "Dhaka FM 90.4",
-        "artist": "Live Radio • Bangla",
-        "stream_url": "https://play.dhakafm904.com/;",
-        "fallback_urls": ["http://118.179.219.244:8000/;?n=d70ecddb2aebf420177c"],
-        "color": "#2e77d0",
-    },
-    {
-        "id": "radio-lofi-chill",
-        "title": "Late Night Lo-Fi",
-        "artist": "Chillhop 24/7 Radio",
-        "stream_url": "https://streams.fluxfm.de/Chillhop/mp3-128/",
-        "fallback_urls": ["https://ice1.somafm.com/groovesalad-128-mp3"],
-        "color": "#8d67ab",
-    },
-    {
-        "id": "radio-nightride",
-        "title": "Chillsynth FM",
-        "artist": "Global Synthwave Radio",
-        "stream_url": "https://stream.nightride.fm/chillsynth.mp3",
-        "fallback_urls": ["https://ice6.somafm.com/lush-128-mp3"],
-        "color": "#e13300",
-    },
-]
-
 HOME_SECTIONS = [
     ("Bangla Bands & Indie", "Amar Kobita BAGDHARA official audio"),
     ("Pakistani & Coke Studio", "Jhol Coke Studio official audio"),
     ("Hindi Romance & OSTs", "Khat Navjot Ahuja official audio"),
     ("Global Pop & Crossover", "The Weeknd official audio"),
 ]
+
+WRAPPED_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+WRAPPED_TTL_SECONDS = 1800
 
 
 def _validate_video_id(video_id: str) -> str:
@@ -275,34 +244,76 @@ def _search_sync(query: str, limit: int, region: str = "GLOBAL", music_only: boo
     return results
 
 
-def _radio_sync(video_id: str, limit: int, fallback_query: str = "") -> list[dict[str, Any]]:
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": "in_playlist",
-        "playlistend": limit + 5,
-        "skip_download": True,
-        "ignoreerrors": True,
-    }
+def _radio_sync(
+    video_id: str,
+    limit: int,
+    fallback_query: str = "",
+    mode: str = "song",
+    artist: str = "",
+    region: str = "GLOBAL",
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    excluded = set(exclude_ids or ())
+    if video_id:
+        excluded.add(video_id)
     results: list[dict[str, Any]] = []
-    try:
-        info = _ydl_extract(
-            f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}",
-            opts,
-        )
-        for entry in info.get("entries") or []:
-            if not entry:
-                continue
-            item = _normalize_entry(entry)
-            if item and item["id"] != video_id and _is_valid_single_music_track(item):
-                results.append(item)
-    except Exception:
-        results = []
+    seen: set[str] = set()
 
-    if not results and fallback_query:
-        for item in _search_sync(f"{fallback_query} song", limit + 3):
-            if item["id"] != video_id:
-                results.append(item)
+    def add_items(items: list[dict[str, Any]]) -> None:
+        for item in items:
+            if not item:
+                continue
+            iid = item.get("id")
+            if not iid or iid in excluded or iid in seen:
+                continue
+            if not _is_valid_single_music_track(item):
+                continue
+            seen.add(iid)
+            results.append(item)
+            if len(results) >= limit:
+                return
+
+    # 1. Prefer YouTube Data API v3 (type=video, videoCategoryId=10) when configured
+    seed_query = (
+        f"{artist} similar artists official audio" if mode == "artist" and artist
+        else f"{fallback_query} {artist} similar song official audio".strip()
+        if (fallback_query or artist)
+        else REGIONAL_TRENDING.get(region, REGIONAL_TRENDING["GLOBAL"])[1]
+    )
+    api_hits = _search_youtube_data_api_sync(seed_query, limit + 8, region)
+    if api_hits:
+        add_items(api_hits)
+
+    # 2. For Song Radio, also expand YouTube RD mix playlist via yt-dlp
+    if len(results) < limit and mode != "artist" and video_id and VIDEO_ID_RE.match(video_id):
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "playlistend": limit + 10,
+            "skip_download": True,
+            "ignoreerrors": True,
+        }
+        try:
+            info = _ydl_extract(
+                f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}",
+                opts,
+            )
+            normalized = [_normalize_entry(e) for e in (info.get("entries") or []) if e]
+            add_items([n for n in normalized if n])
+        except Exception:
+            pass
+
+    # 3. Fallback search by artist / mood / region so playback never stalls
+    if len(results) < limit:
+        search_target = (
+            f"{artist} official audio" if mode == "artist" and artist
+            else f"{artist or fallback_query or 'global hits'} official audio"
+        )
+        try:
+            add_items(_search_sync(search_target, limit + 8, region, True))
+        except Exception:
+            pass
 
     return results[:limit]
 
@@ -505,8 +516,8 @@ async def home(
     payload = {
         "version": "1.1.4",
         "region": reg,
+        "radio_mode": "auto",
         "sections": [s for s in sections if s["tracks"]],
-        "radio_stations": RADIO_STATIONS,
     }
     if payload["sections"]:
         HOME_CACHE[reg] = (now + HOME_TTL_SECONDS, payload)
@@ -530,18 +541,96 @@ async def search(
     return {"query": q.strip(), "region": reg, "music_only": music_only, "tracks": tracks}
 
 
+@app.get("/api/radio/auto")
+async def radio_auto(
+    seed_id: str = Query("", max_length=20),
+    q: str = Query("", max_length=150),
+    artist: str = Query("", max_length=150),
+    mode: str = Query("song", max_length=20),
+    region: str = Query("GLOBAL", max_length=10),
+    limit: int = Query(18, ge=1, le=30),
+    exclude: str = Query("", max_length=1200),
+) -> dict[str, Any]:
+    reg = region.strip().upper()
+    if reg not in REGIONAL_TRENDING:
+        reg = "GLOBAL"
+    norm_mode = "artist" if mode.strip().lower() == "artist" else "song"
+    clean_seed = seed_id.strip() if VIDEO_ID_RE.match(seed_id.strip()) else ""
+    excluded = {x.strip() for x in exclude.split(",") if x.strip()}
+    try:
+        tracks = await asyncio.to_thread(
+            _radio_sync,
+            clean_seed,
+            limit,
+            q.strip(),
+            norm_mode,
+            artist.strip(),
+            reg,
+            excluded,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Auto Radio failed: {exc}") from exc
+    return {
+        "mode": norm_mode,
+        "seed_id": clean_seed,
+        "artist": artist.strip(),
+        "region": reg,
+        "tracks": tracks,
+    }
+
+
 @app.get("/api/radio/{video_id}")
 async def radio(
     video_id: str,
     limit: int = Query(20, ge=1, le=30),
     q: str = Query("", max_length=150),
+    artist: str = Query("", max_length=150),
+    mode: str = Query("song", max_length=20),
+    region: str = Query("GLOBAL", max_length=10),
 ) -> dict[str, Any]:
     vid = _validate_video_id(video_id)
+    reg = region.strip().upper() if region.strip().upper() in REGIONAL_TRENDING else "GLOBAL"
+    norm_mode = "artist" if mode.strip().lower() == "artist" else "song"
     try:
-        tracks = await asyncio.to_thread(_radio_sync, vid, limit, q.strip())
+        tracks = await asyncio.to_thread(_radio_sync, vid, limit, q.strip(), norm_mode, artist.strip(), reg, None)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"বেতার তালিকা আনা যায়নি: {exc}") from exc
-    return {"seed": vid, "tracks": tracks}
+        raise HTTPException(status_code=502, detail=f"Auto Radio failed: {exc}") from exc
+    return {"seed": vid, "mode": norm_mode, "tracks": tracks}
+
+
+@app.get("/api/wrapped/2026")
+async def wrapped_2026(
+    region: str = Query("GLOBAL", max_length=10),
+) -> dict[str, Any]:
+    reg = region.strip().upper() if region.strip().upper() in REGIONAL_TRENDING else "GLOBAL"
+    now = time.time()
+    cached = WRAPPED_CACHE.get(reg)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    queries = {
+        "top_tracks_global": "top global songs 2026 official audio",
+        "top_artists_global": "most popular music artists 2026 official audio",
+        "best_videos_2026": "best official music video 2026",
+    }
+
+    async def fetch_bucket(key: str, query: str) -> tuple[str, list[dict[str, Any]]]:
+        try:
+            items = await asyncio.to_thread(_search_sync, query, 12, reg, True)
+        except Exception:
+            items = []
+        return key, items
+
+    pairs = await asyncio.gather(*(fetch_bucket(k, q) for k, q in queries.items()))
+    buckets = dict(pairs)
+    payload = {
+        "year": 2026,
+        "region": reg,
+        **buckets,
+    }
+    if any(buckets.values()):
+        WRAPPED_CACHE[reg] = (now + WRAPPED_TTL_SECONDS, payload)
+    return payload
 
 
 @app.get("/api/info/{video_id}")
@@ -653,26 +742,40 @@ async def lyrics(
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
-            resp = await client.get(
-                "https://lrclib.net/api/search",
-                params=params,
-                headers={"User-Agent": "Fahmusic/1.0 (https://github.com/fahmusic)"},
-            )
-            items = resp.json() if resp.status_code == 200 else []
-            if not items:
+            best = None
+            # 1. Exact match via LRCLIB /api/get (free, no auth)
+            if clean_artist and clean_artist != "অজানা শিল্পী":
+                exact = await client.get(
+                    "https://lrclib.net/api/get",
+                    params=params,
+                    headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
+                )
+                if exact.status_code == 200:
+                    data = exact.json()
+                    if data.get("syncedLyrics") or data.get("plainLyrics"):
+                        best = data
+            # 2. Fallback to /api/search if exact lookup misses
+            if not best:
                 resp = await client.get(
                     "https://lrclib.net/api/search",
-                    params={"q": clean_title},
-                    headers={"User-Agent": "Fahmusic/1.0 (https://github.com/fahmusic)"},
+                    params=params,
+                    headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
                 )
                 items = resp.json() if resp.status_code == 200 else []
+                if not items:
+                    resp = await client.get(
+                        "https://lrclib.net/api/search",
+                        params={"q": clean_title},
+                        headers={"User-Agent": "Fahmusic/1.1.4 (https://github.com/fahm-codes/Fahmusic)"},
+                    )
+                    items = resp.json() if resp.status_code == 200 else []
+                best = next(
+                    (i for i in items if i.get("syncedLyrics") or i.get("plainLyrics")),
+                    None,
+                )
         except Exception:
             return JSONResponse({"found": False, "plainLyrics": "", "syncedLyrics": ""})
 
-    best = next(
-        (i for i in items if i.get("syncedLyrics") or i.get("plainLyrics")),
-        None,
-    )
     if not best:
         return JSONResponse({"found": False, "plainLyrics": "", "syncedLyrics": ""})
     return JSONResponse(

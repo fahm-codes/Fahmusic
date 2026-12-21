@@ -35,11 +35,13 @@ import com.fahmusic.app.data.LyricsResult
 import com.fahmusic.app.data.OverlayPage
 import com.fahmusic.app.data.Playlist
 import com.fahmusic.app.data.PlaylistKind
+import com.fahmusic.app.data.RadioMode
 import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
 import com.fahmusic.app.data.ReportType
 import com.fahmusic.app.data.Track
 import com.fahmusic.app.data.UpdateRepository
+import com.fahmusic.app.data.WrappedEditorial2026
 import com.fahmusic.app.data.YouTubeRepository
 import com.fahmusic.app.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
@@ -66,6 +68,12 @@ data class UiState(
     val homeSections: List<HomeSection> = emptyList(),
     val audiobooks: List<Track> = emptyList(),
     val audiobooksLoading: Boolean = false,
+    val radioMode: RadioMode = RadioMode.SONG,
+    val radioSeedLabel: String = "",
+    val radioTracks: List<Track> = emptyList(),
+    val radioTabLoading: Boolean = false,
+    val wrappedEditorial: WrappedEditorial2026 = WrappedEditorial2026(),
+    val wrappedEditorialLoading: Boolean = false,
     val homeLoading: Boolean = true,
     val homeError: String? = null,
     val searchQuery: String = "",
@@ -629,16 +637,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHomeFilter(filter: HomeFilter) {
         _state.update { it.copy(homeFilter = filter, activeTab = AppTab.HOME, overlayPage = OverlayPage.NONE) }
-        if (filter == HomeFilter.AUDIOBOOKS && _state.value.audiobooks.isEmpty()) {
-            if (!isNetworkAvailable()) {
-                _state.update { it.copy(audiobooks = (it.offline + it.cached).distinctBy(Track::id), audiobooksLoading = false) }
-                return
+        when (filter) {
+            HomeFilter.AUDIOBOOKS -> if (_state.value.audiobooks.isEmpty()) {
+                if (!isNetworkAvailable()) {
+                    _state.update { it.copy(audiobooks = (it.offline + it.cached).distinctBy(Track::id), audiobooksLoading = false) }
+                    return
+                }
+                viewModelScope.launch {
+                    _state.update { it.copy(audiobooksLoading = true) }
+                    val books = repo.loadAudiobooks(16, region = _state.value.settings.resolvedRegion())
+                    _state.update { it.copy(audiobooks = books, audiobooksLoading = false) }
+                }
             }
-            viewModelScope.launch {
-                _state.update { it.copy(audiobooksLoading = true) }
-                val books = repo.loadAudiobooks(16, region = _state.value.settings.resolvedRegion())
-                _state.update { it.copy(audiobooks = books, audiobooksLoading = false) }
+            HomeFilter.RADIO -> if (_state.value.radioTracks.isEmpty()) {
+                loadAutoRadioTab(_state.value.radioMode)
             }
+            HomeFilter.WRAPPED -> loadWrappedEditorial()
+            else -> Unit
+        }
+    }
+
+    fun loadAutoRadioTab(mode: RadioMode = _state.value.radioMode, seedTrack: Track? = null) {
+        val st = _state.value
+        val seed = seedTrack
+            ?: st.currentTrack?.takeIf { !it.isLiveRadio }
+            ?: st.recent.firstOrNull()
+            ?: st.homeSections.firstOrNull()?.tracks?.firstOrNull()
+            ?: return
+        val label = if (mode == RadioMode.ARTIST) seed.artist else seed.title
+        _state.update { it.copy(radioMode = mode, radioSeedLabel = label, radioTabLoading = true) }
+        viewModelScope.launch {
+            val items = repo.getRadioTracks(
+                seed = seed,
+                limit = 18,
+                region = st.settings.resolvedRegion(),
+                apiKey = st.settings.youtubeApiKey,
+                mode = mode,
+            )
+            _state.update { it.copy(radioTracks = items, radioTabLoading = false) }
+        }
+    }
+
+    fun startSongRadio(seed: Track, mode: RadioMode = RadioMode.SONG) {
+        val label = if (mode == RadioMode.ARTIST) seed.artist else seed.title
+        _state.update {
+            it.copy(
+                radioMode = mode,
+                radioSeedLabel = label,
+                queue = listOf(seed),
+                queueIndex = 0,
+            )
+        }
+        playTrack(seed)
+        viewModelScope.launch {
+            loadRadioQueue(seed, replace = true, mode = mode)
+        }
+        showMessage("Started ${mode.label}: $label")
+    }
+
+    fun loadWrappedEditorial(force: Boolean = false) {
+        val st = _state.value
+        if (!force && st.wrappedEditorial.topTracksGlobal.isNotEmpty()) return
+        if (!isNetworkAvailable()) return
+        viewModelScope.launch {
+            _state.update { it.copy(wrappedEditorialLoading = true) }
+            val editorial = repo.loadWrappedEditorial2026(
+                region = _state.value.settings.resolvedRegion(),
+                apiKey = _state.value.settings.youtubeApiKey,
+            )
+            _state.update { it.copy(wrappedEditorial = editorial, wrappedEditorialLoading = false) }
         }
     }
 
@@ -754,7 +821,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_state.value.isOnline) fetchLyrics(track)
             if (_state.value.isOnline && _state.value.settings.autoRadio && !track.isLiveRadio) {
                 val st = _state.value
-                if (st.queue.size - st.queueIndex <= 2) {
+                if (st.queue.size - st.queueIndex <= 3) {
                     loadRadioQueue(track, replace = false)
                 }
             }
@@ -879,29 +946,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { loadRadioQueue(cur, replace = true) }
     }
 
-    private suspend fun loadRadioQueue(seed: Track, replace: Boolean) {
+    private suspend fun loadRadioQueue(
+        seed: Track,
+        replace: Boolean,
+        mode: RadioMode = _state.value.radioMode,
+    ) {
         if (radioLoading) return
         radioLoading = true
+        val existingIds = if (replace) emptySet() else _state.value.queue.map { it.id }.toSet()
         runCatching {
             repo.getRadioTracks(
                 seed = seed,
                 limit = 15,
                 region = _state.value.settings.resolvedRegion(),
                 apiKey = _state.value.settings.youtubeApiKey,
+                mode = mode,
+                excludeIds = existingIds,
             )
         }
             .onSuccess { fresh ->
                 if (fresh.isNotEmpty()) {
                     _state.update { st ->
                         if (replace) {
-                            st.copy(queue = listOf(seed) + fresh, queueIndex = 0)
+                            st.copy(queue = listOf(seed) + fresh, queueIndex = 0, radioTracks = fresh)
                         } else {
                             val existing = st.queue.map { it.id }.toSet()
                             val unique = fresh.filter { it.id !in existing }
                             st.copy(queue = st.queue + unique)
                         }
                     }
-                    if (replace) showMessage("Song Radio queue refreshed")
+                    if (replace) showMessage("${mode.label} queue ready")
                 }
             }
         radioLoading = false

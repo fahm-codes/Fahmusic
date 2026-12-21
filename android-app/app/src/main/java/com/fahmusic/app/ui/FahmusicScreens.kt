@@ -40,6 +40,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -118,6 +121,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -127,7 +132,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.delay
 import androidx.compose.ui.res.painterResource
@@ -151,6 +161,7 @@ import com.fahmusic.app.data.LibraryFilter
 import com.fahmusic.app.data.OverlayPage
 import com.fahmusic.app.data.Playlist
 import com.fahmusic.app.data.PlaylistKind
+import com.fahmusic.app.data.RadioMode
 import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
 import com.fahmusic.app.data.ReportType
@@ -346,11 +357,11 @@ fun FahmusicRoot(vm: MainViewModel) {
                     )
                     state.activeTab == AppTab.HOME -> HomeScreen(
                         state = state,
-                        stations = vm.repo.radioStations,
                         onOpenProfile = { vm.setProfileDrawer(true) },
                         onFilter = { vm.setHomeFilter(it) },
                         onPlayList = { list, idx -> vm.playFromList(list, idx) },
-                        onPlayRadio = { vm.playRadioStation(it) },
+                        onStartRadio = { track, mode -> vm.startSongRadio(track, mode) },
+                        onRefreshAutoRadio = { mode -> vm.loadAutoRadioTab(mode) },
                         onOpenLibraryFilter = { vm.openLibraryFilter(it) },
                         onOpenHistory = { vm.openOverlay(OverlayPage.HISTORY) },
                         onOpenPlaylist = { vm.openPlaylist(it.id) },
@@ -681,25 +692,32 @@ private fun UserAvatar(size: Dp = 34.dp, onClick: (() -> Unit)? = null) {
     Image(
         painter = painterResource(id = SpotifyColors.current.logoRes),
         contentDescription = "Profile",
-        contentScale = ContentScale.Crop,
+        contentScale = ContentScale.Fit,
         modifier = Modifier
             .size(size)
-            .clip(CircleShape)
-            .background(Color.Black)
             .let { if (onClick != null) it.clickable(onClick = onClick) else it },
     )
 }
 
 @Composable
-private fun SpotifyChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SpotifyChip(
+    label: String,
+    selected: Boolean,
+    isWrapped: Boolean = false,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(50)
+    val wrappedBrush = Brush.linearGradient(
+        if (selected) listOf(Color(0xFFD8B4FE), Color(0xFF93C5FD), Color(0xFF86EFAC), Color(0xFFFDE047))
+        else listOf(Color(0xFFC084FC), Color(0xFF60A5FA), Color(0xFF4ADE80), Color(0xFFFACC15)),
+    )
     Box(
         modifier = Modifier
             .let {
-                if (selected) {
-                    it.clip(shape).background(SpotifyColors.BrandBrush)
-                } else {
-                    it.liquidGlass(shape)
+                when {
+                    isWrapped -> it.clip(shape).background(wrappedBrush)
+                    selected -> it.clip(shape).background(SpotifyColors.BrandBrush)
+                    else -> it.liquidGlass(shape)
                 }
             }
             .clickable(onClick = onClick)
@@ -708,8 +726,12 @@ private fun SpotifyChip(label: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             label,
             fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = if (selected) Color.White else SpotifyColors.Text,
+            fontWeight = if (selected || isWrapped) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = when {
+                isWrapped -> Color(0xFF09090B)
+                selected -> Color.White
+                else -> SpotifyColors.Text
+            },
             maxLines = 1,
         )
     }
@@ -718,11 +740,11 @@ private fun SpotifyChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun HomeScreen(
     state: UiState,
-    stations: List<RadioStation>,
     onOpenProfile: () -> Unit,
     onFilter: (HomeFilter) -> Unit,
     onPlayList: (List<Track>, Int) -> Unit,
-    onPlayRadio: (RadioStation) -> Unit,
+    onStartRadio: (Track, RadioMode) -> Unit,
+    onRefreshAutoRadio: (RadioMode) -> Unit,
     onOpenLibraryFilter: (LibraryFilter) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
@@ -735,7 +757,7 @@ private fun HomeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        // Top Header: Profile Avatar + All / Music / Radio / Audiobooks / Wrapped
+        // Top Header: Profile Avatar + All / Music / Radio / Wrapped (highlighted) / Audiobooks
         item {
             LazyRow(
                 verticalAlignment = Alignment.CenterVertically,
@@ -743,7 +765,11 @@ private fun HomeScreen(
             ) {
                 item { UserAvatar(34.dp, onClick = onOpenProfile) }
                 items(HomeFilter.entries) { f ->
-                    SpotifyChip(f.label, state.homeFilter == f) { onFilter(f) }
+                    SpotifyChip(
+                        label = f.label,
+                        selected = state.homeFilter == f,
+                        isWrapped = f == HomeFilter.WRAPPED,
+                    ) { onFilter(f) }
                 }
             }
         }
@@ -777,7 +803,14 @@ private fun HomeScreen(
             }
             HomeFilter.WRAPPED -> {
                 item {
-                    WrappedContent(state = state)
+                    WrappedContent(
+                        state = state,
+                        onPlayList = onPlayList,
+                        onLike = onLike,
+                        onDownload = onDownload,
+                        onAddToPlaylist = onAddToPlaylist,
+                        onStartRadio = { onStartRadio(it, RadioMode.SONG) },
+                    )
                 }
             }
             else -> {
@@ -880,13 +913,73 @@ private fun HomeScreen(
                     }
                 }
 
-                if (state.isOnline && (state.homeFilter == HomeFilter.ALL || state.homeFilter == HomeFilter.RADIO)) {
+                if (state.isOnline && state.homeFilter == HomeFilter.RADIO) {
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Live Radio", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(stations) { station -> SpotifyRadioCard(station) { onPlayRadio(station) } }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            SpotifyColors.current.accent.copy(alpha = 0.28f),
+                                            Color(0xFF121216),
+                                        ),
+                                    ),
+                                )
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("AUTO-GENERATED RADIO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
+                            Text(
+                                "${state.radioMode.label}: ${state.radioSeedLabel.ifBlank { "Your Mix" }}",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SpotifyColors.Text,
+                            )
+                            Text(
+                                "Endless queue of similar single tracks. Covers, live & long mixes excluded.",
+                                fontSize = 12.5.sp,
+                                color = SpotifyColors.Muted,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                SpotifyChip("Song Radio", state.radioMode == RadioMode.SONG) { onRefreshAutoRadio(RadioMode.SONG) }
+                                SpotifyChip("Artist Radio", state.radioMode == RadioMode.ARTIST) { onRefreshAutoRadio(RadioMode.ARTIST) }
+                                Spacer(Modifier.weight(1f))
+                                Button(
+                                    onClick = {
+                                        if (state.radioTracks.isNotEmpty()) onPlayList(state.radioTracks, 0)
+                                        else onRefreshAutoRadio(state.radioMode)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Start", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
                             }
+                        }
+                    }
+                    if (state.radioTabLoading) {
+                        item {
+                            Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = SpotifyColors.Green)
+                            }
+                        }
+                    } else {
+                        itemsIndexed(state.radioTracks, key = { i, t -> "rad_${t.id}_$i" }) { idx, track ->
+                            SpotifyTrackRow(
+                                track = track,
+                                playing = state.currentTrack?.id == track.id,
+                                liked = state.liked.any { it.id == track.id },
+                                offline = state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id },
+                                downloading = state.downloadingIds.contains(track.id),
+                                onPlay = { onPlayList(state.radioTracks, idx) },
+                                onStartRadio = { onStartRadio(track, RadioMode.SONG) },
+                                onLike = { onLike(track) },
+                                onDownload = { onDownload(track) },
+                                onAdd = { onAddToPlaylist(track) },
+                            )
                         }
                     }
                 }
@@ -984,114 +1077,405 @@ private fun HomeScreen(
 @Composable
 private fun WrappedContent(
     state: UiState,
+    onPlayList: (List<Track>, Int) -> Unit,
+    onLike: (Track) -> Unit,
+    onDownload: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onStartRadio: (Track) -> Unit,
 ) {
     val context = LocalContext.current
-    var page by remember { mutableStateOf(0) }
+    var showStory by remember { mutableStateOf(false) }
+    var storyPage by remember { mutableStateOf(0) }
+    var storyPaused by remember { mutableStateOf(false) }
+    var showPartyDialog by remember { mutableStateOf(false) }
+    var openBucket by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "wrappedWave")
+    val waveShift by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 600f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 8000, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Reverse,
+        ),
+        label = "waveShift",
+    )
+
+    LaunchedEffect(showStory, storyPage, storyPaused) {
+        if (showStory && !storyPaused) {
+            delay(5000L)
+            if (storyPage < 5) storyPage += 1
+        }
+    }
+
     val totalMinutes = state.listeningStats.totalListenedSeconds / 60L
     val artists = wrappedTopArtists(state)
     val songs = wrappedTopSongs(state)
     val playedCount = state.listeningStats.playCountsByTrack.values.sum()
+    val genres = remember(state.recent) { inferWrappedGenres(state.recent) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val gradPurple = Brush.linearGradient(listOf(Color(0xFFA855F7), Color(0xFF60A5FA)))
+    val gradBlue = Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF4ADE80)))
+    val gradGreen = Brush.linearGradient(listOf(Color(0xFF4ADE80), Color(0xFFFACC15)))
+    val gradYellow = Brush.linearGradient(listOf(Color(0xFFFACC15), Color(0xFFA855F7)))
+
+    val quickItems = listOf(
+        Triple("Your Wrapped", gradPurple) { storyPage = 0; showStory = true },
+        Triple("Wrapped Party", gradBlue) { showPartyDialog = true },
+        Triple("Your Top Songs 2026", gradGreen) { openBucket = "Your Top Songs 2026" to songs },
+        Triple("2026 in Music", gradYellow) { storyPage = 2; showStory = true },
+        Triple("Top Tracks of 2026 Global", gradBlue) { openBucket = "Top Tracks of 2026 Global" to state.wrappedEditorial.topTracksGlobal },
+        Triple("Top Artists of 2026 Global", gradPurple) { openBucket = "Top Artists of 2026 Global" to state.wrappedEditorial.topArtistsGlobal },
+        Triple("Best Videos of 2026", gradGreen) { openBucket = "Best Videos of 2026" to state.wrappedEditorial.bestVideos2026 },
+    )
+
+    // Exclusive matte black container with subtle neon/pastel wave gradients inside cards only
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.Black)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Quick-Access 2-Column Grid (Top)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            quickItems.chunked(2).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { (label, brush, action) ->
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF141418))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                                .clickable(onClick = action),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(54.dp).background(brush),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(label.take(1), fontSize = 18.sp, fontWeight = FontWeight.Black, color = Color(0xFF09090B))
+                            }
+                            Text(
+                                label,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            )
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Hero Banner: Your 2026 Wrapped (auto-animated gradient wave)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(9f / 16f)
-                .clip(RoundedCornerShape(26.dp))
-                .background(SpotifyColors.BrandBrush)
-                .pointerInput(page) {
-                    detectHorizontalDragGestures { _, dragAmount ->
-                        if (dragAmount > 40f) page = (page - 1).coerceAtLeast(0)
-                        if (dragAmount < -40f) page = (page + 1).coerceAtMost(4)
-                    }
-                },
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF3B1D5E), Color(0xFF10243E), Color(0xFF113527), Color(0xFF2B240F)),
+                        start = Offset(waveShift * 0.4f, 0f),
+                        end = Offset(600f - waveShift * 0.3f, 520f),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .padding(22.dp),
         ) {
-            Row(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().clickable { page = (page - 1).coerceAtLeast(0) },
-                )
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().clickable { page = (page + 1).coerceAtMost(4) },
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("2026 WRAPPED", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFD8B4FE))
+                Text("Your 2026 Wrapped", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Color.White)
+                Text("Dive into your year in listening.", fontSize = 14.sp, color = Color.White.copy(alpha = 0.85f))
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = { storyPage = 0; showStory = true },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                ) {
+                    Text("Let's go", color = Color(0xFF09090B), fontWeight = FontWeight.ExtraBold)
+                }
             }
-            Column(
-                modifier = Modifier.fillMaxSize().padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    repeat(5) { index ->
-                        Box(
-                            Modifier.weight(1f).height(3.dp).clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (index <= page) 0.95f else 0.3f)),
-                        )
+        }
+
+        // Made for you
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Made for you", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    WrappedMadeCard("Wrapped Party", "Compare listening stats", gradBlue) { showPartyDialog = true }
+                }
+                item {
+                    WrappedMadeCard("Your Top Songs 2026", "${songs.size} local top tracks", gradGreen) {
+                        openBucket = "Your Top Songs 2026" to songs
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    when (page) {
-                        0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("FAHMUSIC • YOUR YEAR IN SOUND", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-                            Text("Your\nFahmusic\nWrapped", fontSize = 38.sp, lineHeight = 42.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                            Text("A little story about what you listened to.", fontSize = 15.sp, color = Color.White.copy(alpha = 0.85f))
-                        }
-                        1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("YOU SHOWED UP FOR THE MUSIC", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-                            Text("$totalMinutes", fontSize = 66.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                            Text("minutes listened", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Spacer(Modifier.height(12.dp))
-                            Text("$playedCount ${pluralWord(playedCount, "song played", "songs played")}", fontSize = 17.sp, color = Color.White.copy(alpha = 0.88f))
-                        }
-                        2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("YOUR TOP ARTISTS", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-                            if (artists.isEmpty()) Text("Your top artists will appear as you listen.", color = Color.White, fontSize = 17.sp)
-                            artists.take(5).forEachIndexed { index, (artist, count) ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${index + 1}. $artist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("$count", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
-                                }
-                            }
-                        }
-                        3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("YOUR TOP SONG", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-                            val topSong = songs.firstOrNull()
-                            if (topSong == null) {
-                                Text("Your listening receipt is ready when you are.", color = Color.White, fontSize = 18.sp)
-                            } else {
-                                AsyncImage(
-                                    model = topSong.thumbnailUrl,
-                                    contentDescription = topSong.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxWidth(0.72f).aspectRatio(1f).clip(RoundedCornerShape(18.dp)),
-                                )
-                                Text(topSong.title, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(topSong.artist, fontSize = 16.sp, color = Color.White.copy(alpha = 0.85f))
-                                Text("${state.listeningStats.playCountsByTrack[topSong.id] ?: 0} ${pluralWord(state.listeningStats.playCountsByTrack[topSong.id] ?: 0, "play", "plays")}", fontSize = 14.sp, color = Color.White)
-                            }
-                        }
-                        else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("FAHMUSIC WRAPPED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-                            Text("$totalMinutes min", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                            Text("Top artists", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
-                            artists.take(3).forEachIndexed { index, artist ->
-                                Text("${index + 1}. ${artist.first}", fontSize = 15.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("Top songs", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f))
-                            songs.take(3).forEachIndexed { index, song ->
-                                Text("${index + 1}. ${song.title}", fontSize = 14.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("Made with Fahmusic", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
-                            Button(
-                                onClick = { shareWrappedPoster(context, totalMinutes, artists, songs) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                            ) {
-                                Text("Share to Instagram", color = Color.Black, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+            }
+        }
+
+        // Our Editors on 2026 in Music
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Our Editors on 2026 in Music", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    val list = state.wrappedEditorial.topTracksGlobal
+                    WrappedEditorCard(
+                        title = "Top Tracks of 2026 Global",
+                        sub = if (state.wrappedEditorialLoading) "Loading..." else "${list.size} tracks",
+                        brush = Brush.verticalGradient(listOf(Color(0xFF3B82F6), Color(0xFF10131F))),
+                    ) { openBucket = "Top Tracks of 2026 Global" to list }
                 }
-                Text("Tap left or right to continue • ${page + 1}/5", fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
+                item {
+                    val list = state.wrappedEditorial.topArtistsGlobal
+                    WrappedEditorCard(
+                        title = "Top Artists of 2026 Global",
+                        sub = if (state.wrappedEditorialLoading) "Loading..." else "${list.size} tracks",
+                        brush = Brush.verticalGradient(listOf(Color(0xFFA855F7), Color(0xFF171020))),
+                    ) { openBucket = "Top Artists of 2026 Global" to list }
+                }
+                item {
+                    val list = state.wrappedEditorial.bestVideos2026
+                    WrappedEditorCard(
+                        title = "Best Videos of 2026",
+                        sub = if (state.wrappedEditorialLoading) "Loading..." else "${list.size} videos",
+                        brush = Brush.verticalGradient(listOf(Color(0xFF4ADE80), Color(0xFFFACC15).copy(alpha = 0.45f), Color(0xFF0E1713))),
+                    ) { openBucket = "Best Videos of 2026" to list }
+                }
             }
         }
     }
+
+    if (showStory) {
+        Dialog(onDismissRequest = { showStory = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(9f / 16f)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF3B1D5E), Color(0xFF14315B), Color(0xFF143F2D), Color(0xFF0B0B0E))))
+                        .pointerInput(storyPage) {
+                            detectHorizontalDragGestures { _, dragAmount ->
+                                if (dragAmount > 40f) storyPage = (storyPage - 1).coerceAtLeast(0)
+                                if (dragAmount < -40f) storyPage = (storyPage + 1).coerceAtMost(5)
+                            }
+                        },
+                ) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxHeight().clickable { storyPage = (storyPage - 1).coerceAtLeast(0) })
+                        Box(Modifier.weight(1f).fillMaxHeight().clickable { storyPage = (storyPage + 1).coerceAtMost(5) })
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            repeat(6) { index ->
+                                Box(
+                                    Modifier.weight(1f).height(3.dp).clip(CircleShape)
+                                        .background(Color.White.copy(alpha = if (index <= storyPage) 0.95f else 0.3f)),
+                                )
+                            }
+                            IconButton(onClick = { storyPaused = !storyPaused }, modifier = Modifier.size(28.dp)) {
+                                Icon(if (storyPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = "Pause/Resume", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { showStory = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                            }
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                            when (storyPage) {
+                                0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("FAHMUSIC • 2026 WRAPPED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD8B4FE))
+                                    Text("Your\n2026\nWrapped", fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.Black, color = Color.White)
+                                    Text("Dive into your year in listening.", fontSize = 15.sp, color = Color.White.copy(alpha = 0.85f))
+                                }
+                                1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("TOTAL MINUTES", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF93C5FD))
+                                    Text("$totalMinutes", fontSize = 66.sp, fontWeight = FontWeight.Black, color = Color.White)
+                                    Text("minutes listened", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("$playedCount ${pluralWord(playedCount, "song played", "songs played")}", fontSize = 16.sp, color = Color.White.copy(alpha = 0.85f))
+                                }
+                                2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("YOUR TOP SONGS 2026", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF86EFAC))
+                                    if (songs.isEmpty()) Text("Play tracks to unlock your Top Songs 2026.", color = Color.White, fontSize = 17.sp)
+                                    songs.take(5).forEachIndexed { idx, s ->
+                                        Text("${idx + 1}. ${s.title} — ${s.artist}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("YOUR TOP ARTISTS", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD8B4FE))
+                                    if (artists.isEmpty()) Text("Your top artists will appear as you listen.", color = Color.White, fontSize = 17.sp)
+                                    artists.take(5).forEachIndexed { index, (artist, count) ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("${index + 1}. $artist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("$count", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                                        }
+                                    }
+                                }
+                                4 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("TOP GENRES", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFDE047))
+                                    genres.forEachIndexed { i, g ->
+                                        Text("${i + 1}. $g", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                                else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("2026 SUMMARY", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF86EFAC))
+                                    Text("$totalMinutes min • $playedCount plays", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Color.White)
+                                    Text("Top genre: ${genres.firstOrNull().orEmpty()}", fontSize = 15.sp, color = Color.White.copy(alpha = 0.85f))
+                                    Button(
+                                        onClick = { shareWrappedPoster(context, totalMinutes, artists, songs) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                        shape = RoundedCornerShape(50),
+                                    ) {
+                                        Text("Share Wrapped", color = Color.Black, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                        Text("Tap left or right • ${storyPage + 1}/6", fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPartyDialog) {
+        val code = "WRAP-${(totalMinutes + playedCount * 7).toString().padStart(3, '0')}-${state.settings.regionCode}"
+        FrostedDialog(
+            title = "Wrapped Party",
+            onDismiss = { showPartyDialog = false },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Challenge a friend and compare your 2026 minutes & top artists.", color = SpotifyColors.Muted, fontSize = 13.sp)
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(gradBlue).padding(14.dp),
+                    ) {
+                        Text("$code • $totalMinutes min", color = Color(0xFF09090B), fontWeight = FontWeight.Black)
+                    }
+                }
+            },
+            actions = {
+                TextButton(onClick = { showPartyDialog = false }) { Text("Close", color = SpotifyColors.Muted) }
+                TextButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Join my Fahmusic 2026 Wrapped Party! Code: $code ($totalMinutes min)")
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share Wrapped Party"))
+                }) { Text("Share Code", color = SpotifyColors.Green, fontWeight = FontWeight.Bold) }
+            },
+        )
+    }
+
+    openBucket?.let { (title, list) ->
+        FrostedDialog(
+            title = title,
+            onDismiss = { openBucket = null },
+            content = {
+                if (list.isEmpty()) {
+                    Text("No tracks loaded yet. Connect to the internet or keep listening!", color = SpotifyColors.Muted, fontSize = 13.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(list, key = { i, t -> "wb_${t.id}_$i" }) { idx, track ->
+                            SpotifyTrackRow(
+                                track = track,
+                                playing = state.currentTrack?.id == track.id,
+                                liked = state.liked.any { it.id == track.id },
+                                offline = state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id },
+                                downloading = state.downloadingIds.contains(track.id),
+                                onPlay = { onPlayList(list, idx); openBucket = null },
+                                onStartRadio = { onStartRadio(track); openBucket = null },
+                                onLike = { onLike(track) },
+                                onDownload = { onDownload(track) },
+                                onAdd = { onAddToPlaylist(track) },
+                            )
+                        }
+                    }
+                }
+            },
+            actions = {
+                if (list.isNotEmpty()) {
+                    TextButton(onClick = { onPlayList(list, 0); openBucket = null }) {
+                        Text("Play All", color = SpotifyColors.Green, fontWeight = FontWeight.Bold)
+                    }
+                }
+                TextButton(onClick = { openBucket = null }) { Text("Close", color = SpotifyColors.Muted) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WrappedMadeCard(title: String, sub: String, brush: Brush, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .width(156.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF121216))
+            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(brush),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(title.take(1), fontSize = 30.sp, fontWeight = FontWeight.Black, color = Color(0xFF09090B))
+        }
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(sub, fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun WrappedEditorCard(title: String, sub: String, brush: Brush, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .width(148.dp)
+            .height(206.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(brush)
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, lineHeight = 18.sp)
+            Text(sub, fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+        }
+    }
+}
+
+private fun inferWrappedGenres(recent: List<Track>): List<String> {
+    val corpus = recent.joinToString(" ") { "${it.title} ${it.artist}" }.lowercase()
+    val rules = listOf(
+        "Bangla Indie & Rock" to listOf("bagdhara", "warfaze", "shironamhin", "odd signature", "shunno", "ashes", "bangla"),
+        "Pop & Crossover" to listOf("weeknd", "dua lipa", "bruno", "ariana", "billie", "pop"),
+        "Hindi & OSTs" to listOf("arijit", "pritam", "vishal", "anuv", "hindi"),
+        "Coke Studio & Fusion" to listOf("coke studio", "jhol", "kaavish", "atif"),
+    )
+    val matched = rules.map { (name, keys) -> name to keys.count { corpus.contains(it) } }
+        .filter { it.second > 0 }
+        .sortedByDescending { it.second }
+        .map { it.first }
+    return matched.ifEmpty { listOf("Bangla Indie", "Global Pop", "Melodic Fusion") }
 }
 
 @Composable
@@ -1871,7 +2255,7 @@ private fun ProfileDrawerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(icon, contentDescription = null, tint = SpotifyColors.Muted, modifier = Modifier.size(21.dp))
+                    Icon(icon, contentDescription = null, tint = SpotifyColors.Text.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                     Text(label, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = SpotifyColors.Text)
                 }
             }
@@ -1977,6 +2361,7 @@ private fun SpotifyTrackRow(
     offline: Boolean,
     downloading: Boolean,
     onPlay: () -> Unit,
+    onStartRadio: (() -> Unit)? = null,
     onLike: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onAdd: (() -> Unit)? = null,
@@ -1997,6 +2382,7 @@ private fun SpotifyTrackRow(
             val sub = buildString { append(track.artist); if (offline) append(" • Offline"); if (track.durationSec > 0) append(" • ${formatTime(track.durationSec * 1000L)}") }
             Text(sub, fontSize = 13.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        onStartRadio?.let { IconButton(onClick = it, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Radio, contentDescription = "Start Radio", tint = SpotifyColors.Muted, modifier = Modifier.size(18.dp)) } }
         onLike?.let { IconButton(onClick = it, modifier = Modifier.size(34.dp)) { Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else SpotifyColors.Muted, modifier = Modifier.size(19.dp)) } }
         onDownload?.let {
             IconButton(onClick = it, modifier = Modifier.size(34.dp)) {
@@ -2107,8 +2493,8 @@ private fun SettingsScreen(
                                     Image(
                                         painter = painterResource(id = p.logoRes),
                                         contentDescription = theme.label,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(38.dp),
                                     )
                                     Box(
                                         modifier = Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(p.brandBrush),
@@ -2247,7 +2633,7 @@ private fun SpotifyMiniPlayer(
             if (track.thumbnailUrl.isNotBlank()) {
                 AsyncImage(model = track.thumbnailUrl, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Elevated))
             } else {
-                Image(painter = painterResource(id = SpotifyColors.current.logoRes), contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black))
+                Image(painter = painterResource(id = SpotifyColors.current.logoRes), contentDescription = track.title, contentScale = ContentScale.Fit, modifier = Modifier.size(40.dp))
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -2328,94 +2714,205 @@ private fun NowPlayingScreen(
     val liked = state.liked.any { it.id == track.id }
     val offline = state.offline.any { it.id == track.id }
     val downloading = state.downloadingIds.contains(track.id)
+    val isDark = !state.settings.lightMode
+    val surfaceBg = if (isDark) {
+        Brush.verticalGradient(listOf(SpotifyColors.current.accent.copy(alpha = 0.24f), Color(0xFF0A0A0C), Color(0xFF050507)))
+    } else {
+        Brush.verticalGradient(listOf(SpotifyColors.current.accent.copy(alpha = 0.16f), Color(0xFFFFFFFF), Color(0xFFF1F5F9)))
+    }
+    val activeLyricIdx = state.lyrics.synced.indexOfLast { state.positionMs >= it.timeMs }
+    val lyricsListState = rememberLazyListState()
+    LaunchedEffect(activeLyricIdx, sheetTab) {
+        if (activeLyricIdx >= 0 && state.lyrics.synced.isNotEmpty()) {
+            runCatching { lyricsListState.animateScrollToItem((activeLyricIdx - 1).coerceAtLeast(0)) }
+        }
+    }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(SpotifyColors.AuroraBgBrush).statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(surfaceBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 10.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(30.dp)) }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("PLAYING FROM", fontSize = 10.sp, letterSpacing = 1.sp, color = Color.White.copy(alpha = 0.75f))
-                Text(if (track.isLiveRadio) "Live Radio" else "Fahmusic", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = SpotifyColors.Text, modifier = Modifier.size(30.dp))
             }
-            IconButton(onClick = onSleep) { Icon(Icons.Rounded.Bedtime, contentDescription = "Sleep", tint = if (state.sleepEndsAtMs > 0L) SpotifyColors.Green else Color.White) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("PLAYING FROM", fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Muted)
+                Text(if (track.isLiveRadio) "Auto Radio" else "Fahmusic", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+            }
+            IconButton(onClick = onSleep) {
+                Icon(Icons.Rounded.Bedtime, contentDescription = "Sleep", tint = if (state.sleepEndsAtMs > 0L) SpotifyColors.Green else SpotifyColors.Text)
+            }
         }
         Spacer(Modifier.height(10.dp))
         when (sheetTab) {
             SheetTab.PLAYER -> {
-                Spacer(Modifier.weight(0.5f))
-                if (track.thumbnailUrl.isNotBlank()) {
-                    AsyncImage(model = track.thumbnailUrl, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(SpotifyColors.Elevated))
-                } else {
-                    Image(painter = painterResource(id = SpotifyColors.current.logoRes), contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(22.dp)).background(Color.Black))
-                }
-                Spacer(Modifier.weight(0.5f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(track.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(track.artist, fontSize = 15.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (!track.isLiveRadio) IconButton(onClick = { onLike(track) }) { Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else Color.White, modifier = Modifier.size(28.dp)) }
-                }
-                Spacer(Modifier.height(8.dp))
-                val dur = state.durationMs.coerceAtLeast(1L)
-                Slider(value = if (track.isLiveRadio) 1f else (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f), onValueChange = { if (!track.isLiveRadio) onSeek((it * dur).toLong()) }, colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.25f)))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (track.isLiveRadio) "LIVE" else formatTime(state.positionMs), fontSize = 12.sp, color = SpotifyColors.Muted)
-                    Text(if (track.isLiveRadio) "" else formatTime(state.durationMs), fontSize = 12.sp, color = SpotifyColors.Muted)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onShuffle) { Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffle) SpotifyColors.Green else Color.White) }
-                    IconButton(onClick = onPrev) { Icon(Icons.Rounded.SkipPrevious, contentDescription = "Prev", tint = Color.White, modifier = Modifier.size(38.dp)) }
-                    Box(modifier = Modifier.size(66.dp).clip(CircleShape).background(Color.White).clickable(onClick = onTogglePlay), contentAlignment = Alignment.Center) {
-                        if (state.isBuffering) CircularProgressIndicator(modifier = Modifier.size(26.dp), color = Color.Black)
-                        else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(38.dp))
-                    }
-                    IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(38.dp)) }
-                    IconButton(onClick = onRepeat) { Icon(if (state.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, contentDescription = "Repeat", tint = if (state.repeat != RepeatMode.OFF) SpotifyColors.Green else Color.White) }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onToggleAutoRadio) { Icon(Icons.Rounded.Radio, contentDescription = "Radio", tint = if (state.settings.autoRadio) SpotifyColors.Green else SpotifyColors.Muted) }
-                    if (!track.isLiveRadio) {
-                        IconButton(onClick = { onDownload(track) }) {
-                            if (downloading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyColors.Green)
-                            else Icon(if (offline) Icons.Rounded.DownloadDone else Icons.Rounded.Download, contentDescription = "Download", tint = if (offline) SpotifyColors.Green else Color.White)
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Clean centered 1:1 artwork — no grey border/card wrapper
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val artMod = Modifier
+                            .fillMaxWidth(0.90f)
+                            .aspectRatio(1f)
+                            .shadow(24.dp, RoundedCornerShape(20.dp), clip = false)
+                            .clip(RoundedCornerShape(20.dp))
+                        if (track.thumbnailUrl.isNotBlank()) {
+                            AsyncImage(model = track.thumbnailUrl, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = artMod)
+                        } else {
+                            Image(painter = painterResource(id = SpotifyColors.current.logoRes), contentDescription = track.title, contentScale = ContentScale.Crop, modifier = artMod)
                         }
-                        IconButton(onClick = { onAddToPlaylist(track) }) { Icon(Icons.Rounded.Add, contentDescription = "Add", tint = Color.White) }
                     }
-                    TextButton(onClick = { sheetTab = SheetTab.LYRICS }) { Text("LYRICS", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White) }
-                    IconButton(onClick = { sheetTab = SheetTab.QUEUE }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Queue", tint = Color.White) }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(track.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.artist, fontSize = 15.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { onLike(track) }) {
+                            Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else SpotifyColors.Text, modifier = Modifier.size(28.dp))
+                        }
+                    }
+
+                    Column {
+                        val dur = state.durationMs.coerceAtLeast(1L)
+                        Slider(
+                            value = (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                            onValueChange = { onSeek((it * dur).toLong()) },
+                            colors = SliderDefaults.colors(
+                                thumbColor = SpotifyColors.Green,
+                                activeTrackColor = SpotifyColors.Green,
+                                inactiveTrackColor = SpotifyColors.Text.copy(alpha = 0.22f),
+                            ),
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(formatTime(state.positionMs), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Muted)
+                            Text(formatTime(state.durationMs), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Muted)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onShuffle) { Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffle) SpotifyColors.Green else SpotifyColors.Text) }
+                        IconButton(onClick = onPrev) { Icon(Icons.Rounded.SkipPrevious, contentDescription = "Prev", tint = SpotifyColors.Text, modifier = Modifier.size(38.dp)) }
+                        Box(
+                            modifier = Modifier
+                                .size(66.dp)
+                                .shadow(12.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(if (isDark) Color.White else Color(0xFF0F172A))
+                                .clickable(onClick = onTogglePlay),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state.isBuffering) CircularProgressIndicator(modifier = Modifier.size(26.dp), color = if (isDark) Color.Black else Color.White)
+                            else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play", tint = if (isDark) Color.Black else Color.White, modifier = Modifier.size(38.dp))
+                        }
+                        IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = SpotifyColors.Text, modifier = Modifier.size(38.dp)) }
+                        IconButton(onClick = onRepeat) { Icon(if (state.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, contentDescription = "Repeat", tint = if (state.repeat != RepeatMode.OFF) SpotifyColors.Green else SpotifyColors.Text) }
+                    }
+
+                    // Clean single-row icon bar (no 2-line wrapping)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        NpIconAction(Icons.Rounded.Radio, "Radio", state.settings.autoRadio, onToggleAutoRadio)
+                        NpIconAction(
+                            if (offline) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            "Save",
+                            offline,
+                            { onDownload(track) },
+                            loading = downloading,
+                        )
+                        NpIconAction(Icons.Rounded.Add, "Add", false, { onAddToPlaylist(track) })
+                        NpIconAction(Icons.Rounded.MenuBook, "Lyrics", state.lyrics.found, { sheetTab = SheetTab.LYRICS })
+                        NpIconAction(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", false, { sheetTab = SheetTab.QUEUE })
+                    }
+
+                    // Sleek Inline Synced Lyrics Card directly below player controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(SpotifyColors.current.accent.copy(alpha = if (isDark) 0.22f else 0.14f))
+                            .border(1.dp, SpotifyColors.Text.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Lyrics", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text)
+                            Text("Expand", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green, modifier = Modifier.clickable { sheetTab = SheetTab.LYRICS })
+                        }
+                        when {
+                            state.lyricsLoading -> Text("Loading lyrics...", color = SpotifyColors.Muted, fontSize = 13.sp)
+                            !state.lyrics.found -> Text("Lyrics not available for this track", color = SpotifyColors.Muted, fontSize = 13.sp)
+                            state.lyrics.synced.isNotEmpty() -> {
+                                val start = (activeLyricIdx - 1).coerceAtLeast(0)
+                                val slice = state.lyrics.synced.subList(start, (start + 5).coerceAtMost(state.lyrics.synced.size))
+                                slice.forEachIndexed { offset, line ->
+                                    val isCur = (start + offset) == activeLyricIdx
+                                    Text(
+                                        line.text,
+                                        fontSize = if (isCur) 16.sp else 14.sp,
+                                        fontWeight = if (isCur) FontWeight.Black else FontWeight.SemiBold,
+                                        color = if (isCur) SpotifyColors.Text else SpotifyColors.Text.copy(alpha = 0.45f),
+                                        modifier = Modifier.clickable { onSeek(line.timeMs) },
+                                    )
+                                }
+                            }
+                            else -> Text(state.lyrics.plain.lineSequence().take(5).joinToString("\n"), fontSize = 14.sp, color = SpotifyColors.Text, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                 }
             }
             SheetTab.LYRICS -> {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Lyrics", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Lyrics", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                     TextButton(onClick = { sheetTab = SheetTab.PLAYER }) { Text("Back", color = SpotifyColors.Green) }
                 }
-                Box(modifier = Modifier.fillMaxSize().liquidGlass(RoundedCornerShape(22.dp)).padding(16.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(SpotifyColors.current.accent.copy(alpha = if (isDark) 0.22f else 0.14f))
+                        .border(1.dp, SpotifyColors.Text.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                ) {
                     when {
                         state.lyricsLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = SpotifyColors.Green) }
-                        !state.lyrics.found -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No lyrics found.", color = SpotifyColors.Muted) }
+                        !state.lyrics.found -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Lyrics not available for this track", color = SpotifyColors.Muted) }
                         state.lyrics.synced.isNotEmpty() -> {
-                            val activeIdx = state.lyrics.synced.indexOfLast { state.positionMs >= it.timeMs }
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LazyColumn(state = lyricsListState, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 itemsIndexed(state.lyrics.synced) { idx, line ->
-                                    Text(line.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if (idx == activeIdx) Color.White else Color.White.copy(alpha = 0.45f), modifier = Modifier.clickable { onSeek(line.timeMs) })
+                                    Text(
+                                        line.text,
+                                        fontSize = if (idx == activeLyricIdx) 22.sp else 19.sp,
+                                        fontWeight = if (idx == activeLyricIdx) FontWeight.Black else FontWeight.Bold,
+                                        color = if (idx == activeLyricIdx) SpotifyColors.Text else SpotifyColors.Text.copy(alpha = 0.42f),
+                                        modifier = Modifier.clickable { onSeek(line.timeMs) },
+                                    )
                                 }
                             }
                         }
-                        else -> LazyColumn { item { Text(state.lyrics.plain, fontSize = 18.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = Color.White) } }
+                        else -> LazyColumn { item { Text(state.lyrics.plain, fontSize = 18.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text) } }
                     }
                 }
             }
             SheetTab.QUEUE -> {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Queue (${state.queue.size})", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Queue (${state.queue.size})", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                     Row {
                         TextButton(onClick = onRefreshRadio) { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = SpotifyColors.Green, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Radio", color = SpotifyColors.Green) }
-                        TextButton(onClick = { sheetTab = SheetTab.PLAYER }) { Text("Back", color = Color.White) }
+                        TextButton(onClick = { sheetTab = SheetTab.PLAYER }) { Text("Back", color = SpotifyColors.Text) }
                     }
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2425,6 +2922,29 @@ private fun NowPlayingScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NpIconAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    loading: Boolean = false,
+) {
+    val tint = if (active) SpotifyColors.Green else SpotifyColors.Muted
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = SpotifyColors.Green)
+        else Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
+        Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
     }
 }
 

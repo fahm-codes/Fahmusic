@@ -38,15 +38,19 @@ def run_checks() -> None:
     assert not main._is_valid_single_music_track({"title": "Song Acoustic Version", "artist": "Artist", "duration": 240})
     assert not main._is_valid_single_music_track({"title": "Samas Bangla Grammar Class", "artist": "Academy", "duration": 300})
     assert not main._is_valid_single_music_track({"title": "Best Bangla Songs Jukebox", "artist": "Mix", "duration": 2400})
+    assert not main._is_valid_single_music_track({"title": "HEART TOUCHING SHORT FILM: Bagdhara", "artist": "Bagdhara Media", "duration": 300})
     assert main._parse_iso_duration("PT4M15S") == 255
 
-    # 5. Required API routes exist
+    # 5. Required API routes exist & live FM list removed
+    assert not hasattr(main, "RADIO_STATIONS"), "Live FM RADIO_STATIONS should be removed"
     routes = {r.path for r in main.app.routes}
     for expected in (
         "/api/health",
         "/api/home",
         "/api/search",
+        "/api/radio/auto",
         "/api/radio/{video_id}",
+        "/api/wrapped/2026",
         "/api/stream/{video_id}",
         "/api/download/{video_id}",
         "/api/lyrics",
