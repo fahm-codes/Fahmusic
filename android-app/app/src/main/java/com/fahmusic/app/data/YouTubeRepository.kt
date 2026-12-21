@@ -964,8 +964,9 @@ class YouTubeRepository {
         var offsetMs = 0L
         val out = mutableListOf<LyricLine>()
         for (rawLine in lrc.lines()) {
-            offsetRegex.find(rawLine)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
-                offsetMs = it
+            val parsedOffset = offsetRegex.find(rawLine)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            if (parsedOffset != null) {
+                offsetMs = parsedOffset
                 continue
             }
             val matches = tagRegex.findAll(rawLine).toList()
