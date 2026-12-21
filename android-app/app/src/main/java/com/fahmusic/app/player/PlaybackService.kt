@@ -21,7 +21,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var attachedAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var attachedAudioSessionId: Int = 0
 
     companion object {
         private const val NORMALIZATION_GAIN_MB = 250 // gentle +2.5 dB when user opts in
@@ -36,13 +36,14 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun applyNormalization() {
-        val sessionId = exoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+        val sessionId = exoPlayer?.audioSessionId ?: 0
         if (!normalizationEnabled) {
             runCatching { loudnessEnhancer?.enabled = false }
             return
         }
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        if (sessionId <= 0) return
         if (loudnessEnhancer == null || attachedAudioSessionId != sessionId) {
             releaseLoudnessEnhancer()
             loudnessEnhancer = runCatching {
@@ -58,7 +59,7 @@ class PlaybackService : MediaSessionService() {
     private fun releaseLoudnessEnhancer() {
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
-        attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+        attachedAudioSessionId = 0
     }
 
     @OptIn(UnstableApi::class)
@@ -83,8 +84,12 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                applyNormalization()
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) applyNormalization()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) applyNormalization()
             }
         })
         exoPlayer = player
