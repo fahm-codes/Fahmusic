@@ -47,7 +47,21 @@
     "হিন্দি ও আন্তর্জাতিক হিটস": "Trending now",
   };
 
-  const APP_VIEWS = new Set(["home", "search", "library", "downloads", "history", "playlist", "stats", "updates", "messages", "settings"]);
+  const REGIONS = [
+    ["GLOBAL", "Global (Worldwide)"],
+    ["BD", "Bangladesh"],
+    ["IN", "India"],
+    ["PK", "Pakistan"],
+    ["GB", "United Kingdom"],
+    ["US", "United States"],
+    ["CA", "Canada"],
+    ["AU", "Australia"],
+    ["AE", "United Arab Emirates"],
+    ["JP", "Japan"],
+    ["KR", "South Korea"],
+  ];
+
+  const APP_VIEWS = new Set(["home", "search", "library", "downloads", "history", "playlist", "profile", "stats", "updates", "messages", "settings"]);
 
   const state = {
     view: "home",
@@ -64,7 +78,7 @@
       { from: "Fahmusic Team", text: "Welcome to Fahmusic! Invite friends to try Collaborative Playlists & Blend.", ts: Date.now() },
     ]),
     offlineMeta: [],
-    settings: { autoRadio: true, saveOfflineCopy: true, theme: "coral-sunset", ...loadJSON(STORAGE_KEYS.settings, {}) },
+    settings: { autoRadio: true, saveOfflineCopy: true, theme: "coral-sunset", lightMode: false, userAge: 0, region: "BD", ...loadJSON(STORAGE_KEYS.settings, {}) },
     queue: [],
     queueIndex: -1,
     currentTrack: null,
@@ -209,7 +223,7 @@
   async function loadHome() {
     renderQuickGrid();
     try {
-      const res = await fetch(apiUrl("/api/home"));
+      const res = await fetch(apiUrl(`/api/home?region=${encodeURIComponent(state.settings.region || "BD")}`));
       if (!res.ok) throw new Error();
       state.homeData = await res.json();
       const stations = (state.homeData.radio_stations || []).map((s, i) => ({ ...s, ...(RADIO_LABELS[i] || {}) }));
@@ -310,8 +324,12 @@
     $("audiobooksSection").hidden = f !== "audiobooks";
     $("wrappedSection").hidden = f !== "wrapped";
     if (f === "all" || f === "music" || f === "radio") {
+      $("quickGrid").style.display = f === "all" ? "grid" : "none";
+      const homeLib = $("homeLibrarySection");
+      if (homeLib) homeLib.hidden = !(f === "all" && state.playlists.length > 0);
       $("radioSection").style.display = (f === "all" || f === "radio") ? "block" : "none";
       $("homeSectionsContainer").style.display = (f === "all" || f === "music") ? "block" : "none";
+      if (f === "all") renderHomeLibrary();
     } else if (f === "audiobooks") {
       loadAudiobooks();
     } else if (f === "wrapped") {
@@ -319,9 +337,71 @@
     }
   }
 
+  function renderHomeLibrary() {
+    const grid = $("homeLibraryGrid");
+    const sec = $("homeLibrarySection");
+    if (!grid || !sec) return;
+    sec.hidden = !(state.homeFilter === "all" && state.playlists.length > 0);
+    if (sec.hidden) return;
+    grid.innerHTML = state.playlists.map((p) => `
+      <article class="sp-card" data-home-pl="${esc(p.id)}" style="width:136px">
+        <img class="sp-card-art" src="${esc(p.tracks[0]?.thumbnail || currentLogo())}" alt="" />
+        <div class="sp-card-title">${esc(p.name)}</div>
+        <div class="muted small">${p.tracks.length} songs</div>
+      </article>`).join("");
+    grid.querySelectorAll("[data-home-pl]").forEach((el) => {
+      el.onclick = () => openPlaylist(el.dataset.homePl);
+    });
+  }
+
+  function renderRegionPicker() {
+    const list = $("regionPickerList");
+    if (!list) return;
+    const cur = state.settings.region || "BD";
+    list.innerHTML = REGIONS.map(([code, label]) => `
+      <button class="dialog-item" data-region-code="${code}" style="${cur === code ? "border-color:var(--accent-soft);font-weight:700" : ""}">
+        <span>${esc(label)}</span><span class="muted small">${code}</span>
+      </button>`).join("");
+    list.querySelectorAll("[data-region-code]").forEach((btn) => {
+      btn.onclick = () => {
+        state.settings.region = btn.dataset.regionCode;
+        renderRegionPicker();
+      };
+    });
+    const label = (REGIONS.find(([c]) => c === cur) || REGIONS[1])[1];
+    if ($("profileRegionSummary")) $("profileRegionSummary").textContent = `Global Access • ${label}`;
+    if ($("settingsRegionLabel")) $("settingsRegionLabel").textContent = `${cur} →`;
+    if ($("profileAgeInput")) $("profileAgeInput").value = state.settings.userAge > 0 ? state.settings.userAge : "";
+  }
+
+  function openFeedbackDialog(fromShake = false) {
+    openDialog(
+      fromShake ? "Shake detected — Report & Feedback" : "Report & Feedback",
+      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.4 diagnostics.</p>
+       <input class="dialog-input" id="fbTitle" placeholder="Short title" style="width:100%;margin-bottom:8px" />
+       <textarea class="dialog-input" id="fbDesc" rows="3" placeholder="Describe the bug or suggestion..." style="width:100%;border-radius:14px;resize:vertical"></textarea>
+       <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="fbSendBtn">Submit Issue</button></div>`,
+      () => {
+        $("fbSendBtn").onclick = () => {
+          const title = ($("fbTitle").value || "").trim();
+          const desc = ($("fbDesc").value || "").trim();
+          if (!title || !desc) { toast("Enter title and description"); return; }
+          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.4 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
+          const url = `https://github.com/fahm-codes/Fahmusic/issues/new?title=${encodeURIComponent("[Bug] " + title)}&body=${encodeURIComponent(body)}`;
+          window.open(url, "_blank", "noopener");
+          closeDialog();
+          toast("Report prepared for GitHub Issues");
+        };
+      },
+    );
+  }
+
   function applyTheme(themeId) {
     const valid = THEMES.find((t) => t.id === themeId) || THEMES[0];
     document.documentElement.dataset.theme = valid.id;
+    document.documentElement.dataset.mode = state.settings.lightMode ? "light" : "dark";
+    if ($("settingLightMode")) $("settingLightMode").checked = !!state.settings.lightMode;
+    if ($("splashLogo")) $("splashLogo").src = valid.logo;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", valid.meta);
     document.querySelectorAll("img.avatar, img.drawer-avatar").forEach((img) => { img.src = valid.logo; });
@@ -537,8 +617,18 @@
     state.currentTrack = { id: station.id, title: station.title, artist: station.artist, duration: 0, thumbnail: currentLogo(), isRadio: true };
     state.queue = [state.currentTrack]; state.queueIndex = 0;
     updatePlayerUI(); renderQueue();
-    try { audio.src = station.stream_url; await audio.play(); toast(`Live Radio: ${station.title}`); }
-    catch { toast("Station unavailable right now."); }
+    const urls = [station.stream_url, ...(station.fallback_urls || [])].filter(Boolean);
+    let played = false;
+    for (const url of urls) {
+      try {
+        audio.src = url;
+        await audio.play();
+        toast(`Live Radio: ${station.title}`);
+        played = true;
+        break;
+      } catch { /* try next fallback */ }
+    }
+    if (!played) toast("Station unavailable right now.");
     updatePlayButtons();
   }
   async function fetchRadioQueue(seedTrack, replace = false) {
@@ -981,11 +1071,13 @@
     $(`view-${view}`)?.classList.add("active");
     document.querySelectorAll(".bnav-item").forEach((b) => b.classList.toggle("active", b.dataset.nav === view));
     if (view === "library") renderLibrary();
+    if (view === "home") renderHomeLibrary();
+    if (view === "profile") renderRegionPicker();
     if (view === "downloads") renderDownloads();
     if (view === "history") renderTrackList($("historyContainer"), state.recent, { showDownload: true, showAdd: true });
     if (view === "stats") renderStats();
     if (view === "messages") renderMessages();
-    if (view === "settings") updateStorageStats();
+    if (view === "settings") { updateStorageStats(); renderRegionPicker(); }
     $("contentScroll").scrollTop = 0;
   }
   function updatePlayerUI() {
@@ -1036,7 +1128,9 @@
       btn.onclick = () => {
         $("profileDrawer").hidden = true;
         const a = btn.dataset.profileAction;
-        if (a === "stats") navigate("stats");
+        if (a === "profile") navigate("profile");
+        else if (a === "feedback") openFeedbackDialog(false);
+        else if (a === "stats") navigate("stats");
         else if (a === "recents") navigate("history");
         else if (a === "updates") navigate("updates");
         else if (a === "settings") navigate("settings");
@@ -1116,6 +1210,21 @@
       $("apiTestResult").textContent = res.ok ? "Connected!" : "Connection failed.";
       if (res.ok) loadHome();
     };
+    $("settingLightMode")?.addEventListener("change", (e) => {
+      state.settings.lightMode = e.target.checked;
+      saveJSON(STORAGE_KEYS.settings, state.settings);
+      applyTheme(state.settings.theme);
+    });
+    $("btnOpenProfileSettings")?.addEventListener("click", () => navigate("profile"));
+    $("saveProfileBtn")?.addEventListener("click", () => {
+      state.settings.userAge = Math.max(0, Math.min(120, Number($("profileAgeInput")?.value) || 0));
+      saveJSON(STORAGE_KEYS.settings, state.settings);
+      renderRegionPicker();
+      loadHome();
+      toast(`Profile saved (${state.settings.region})`);
+    });
+    $("btnOpenFeedback")?.addEventListener("click", () => openFeedbackDialog(false));
+    $("btnSimulateShake")?.addEventListener("click", () => openFeedbackDialog(true));
     $("settingAutoRadio").onchange = (e) => { state.settings.autoRadio = e.target.checked; saveJSON(STORAGE_KEYS.settings, state.settings); updateControlStates(); };
     $("settingSaveOfflineCopy").onchange = (e) => { state.settings.saveOfflineCopy = e.target.checked; saveJSON(STORAGE_KEYS.settings, state.settings); };
     $("btnClearHistory").onclick = () => { state.recent = []; saveJSON(STORAGE_KEYS.recent, []); updateStorageStats(); toast("History cleared"); };
@@ -1129,7 +1238,12 @@
       navigate(view, { pushHistory: false });
     });
     applyTheme(state.settings.theme || "coral-sunset");
-    renderBrowseGrid(); updateControlStates(); bindEvents();
+    const splash = $("splashOverlay");
+    if (splash) {
+      setTimeout(() => splash.classList.add("fade-out"), 450);
+      setTimeout(() => { splash.hidden = true; }, 900);
+    }
+    renderBrowseGrid(); renderRegionPicker(); updateControlStates(); bindEvents();
     await refreshOfflineMeta(); checkHealth(); loadHome();
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});

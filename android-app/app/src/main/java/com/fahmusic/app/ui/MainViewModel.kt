@@ -3,10 +3,12 @@ package com.fahmusic.app.ui
 import android.app.Application
 import android.content.Context
 import android.content.ComponentName
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import com.fahmusic.app.BuildConfig
 import androidx.core.content.ContextCompat
@@ -23,6 +25,7 @@ import com.fahmusic.app.data.AppSettings
 import com.fahmusic.app.data.AppTab
 import com.fahmusic.app.data.AppUpdateInfo
 import com.fahmusic.app.data.DownloadHelper
+import com.fahmusic.app.data.FeedbackResult
 import com.fahmusic.app.data.HomeFilter
 import com.fahmusic.app.data.HomeSection
 import com.fahmusic.app.data.LibraryFilter
@@ -34,6 +37,7 @@ import com.fahmusic.app.data.Playlist
 import com.fahmusic.app.data.PlaylistKind
 import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
+import com.fahmusic.app.data.ReportType
 import com.fahmusic.app.data.Track
 import com.fahmusic.app.data.UpdateRepository
 import com.fahmusic.app.data.YouTubeRepository
@@ -79,6 +83,12 @@ data class UiState(
     val availableUpdate: AppUpdateInfo? = null,
     val updateCheckError: String? = null,
     val isCheckingForUpdates: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Float = 0f,
+    val downloadedApkPath: String? = null,
+    val showFeedbackDialog: Boolean = false,
+    val isSubmittingFeedback: Boolean = false,
+    val feedbackSubmittedFromShake: Boolean = false,
     val playlistSongQuery: String = "",
     val playlistSongSuggestions: List<Track> = emptyList(),
     val isLoadingPlaylistSongSuggestions: Boolean = false,
@@ -146,6 +156,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var progressJob: Job? = null
     private var sleepJob: Job? = null
     private var radioLoading = false
+    private var activeRadioStation: RadioStation? = null
+    private var radioFallbackIndex = 0
     private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _state.update { it.copy(isOnline = true) }
@@ -183,12 +195,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val station = activeRadioStation
+            if (station != null && _state.value.currentTrack?.isLiveRadio == true) {
+                val nextFallback = station.fallbackUrls.getOrNull(radioFallbackIndex)
+                if (nextFallback != null) {
+                    radioFallbackIndex += 1
+                    _state.value.currentTrack?.let { startExoPlayer(Uri.parse(nextFallback), it) }
+                    return
+                }
+            }
             showMessage("Could not play this track.")
             _state.update { it.copy(isBuffering = false, isPlaying = false) }
         }
     }
 
     init {
+        runCatching { updateRepository.cleanupOldApks(application, BuildConfig.VERSION_NAME) }
         runCatching { connectivityManager.registerDefaultNetworkCallback(connectivityCallback) }
         connectMediaController()
         loadHome()
@@ -225,6 +247,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearUpdateCheckError() {
         _state.update { it.copy(updateCheckError = null) }
+    }
+
+    fun startInAppUpdate(update: AppUpdateInfo) {
+        if (_state.value.isDownloadingUpdate) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0f,
+                    updateCheckError = null,
+                )
+            }
+            showMessage("Downloading Fahmusic v${update.versionName}...")
+            runCatching {
+                updateRepository.downloadApk(getApplication(), update) { progress ->
+                    _state.update { it.copy(updateDownloadProgress = progress) }
+                }
+            }.onSuccess { apkFile ->
+                _state.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = 1f,
+                        downloadedApkPath = apkFile.absolutePath,
+                    )
+                }
+                installDownloadedApk()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateCheckError = err.message ?: "APK download failed.",
+                    )
+                }
+                showMessage("Update download failed.")
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        val path = _state.value.downloadedApkPath ?: return
+        runCatching {
+            val started = updateRepository.installApk(getApplication(), File(path))
+            if (!started) {
+                showMessage("Allow 'Install unknown apps' for Fahmusic, then tap Install again.")
+            }
+        }.onFailure { err ->
+            showMessage("Install failed: ${err.message ?: "Error"}")
+        }
+    }
+
+    fun openFeedbackDialog(fromShake: Boolean = false) {
+        _state.update {
+            it.copy(
+                showFeedbackDialog = true,
+                feedbackSubmittedFromShake = fromShake,
+                showProfileDrawer = false,
+            )
+        }
+    }
+
+    fun closeFeedbackDialog() {
+        _state.update { it.copy(showFeedbackDialog = false, feedbackSubmittedFromShake = false) }
+    }
+
+    fun submitFeedback(type: ReportType, title: String, description: String) {
+        if (title.isBlank() || description.isBlank()) {
+            showMessage("Please enter a title and description.")
+            return
+        }
+        val st = _state.value
+        val diagnostics = buildString {
+            appendLine("- App: Fahmusic v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("- Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("- Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("- Region: ${st.settings.resolvedRegion().label} • Theme: ${st.settings.resolvedTheme().label} (${if (st.settings.lightMode) "Light" else "Dark"})")
+            if (st.feedbackSubmittedFromShake) appendLine("- Triggered by: 3x Shake-to-Report")
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isSubmittingFeedback = true) }
+            runCatching {
+                updateRepository.submitFeedback(
+                    type = type,
+                    title = title,
+                    description = description,
+                    diagnostics = diagnostics,
+                    githubToken = st.settings.githubFeedbackToken,
+                )
+            }.onSuccess { result: FeedbackResult ->
+                _state.update { it.copy(isSubmittingFeedback = false, showFeedbackDialog = false) }
+                if (result.submittedDirectly) {
+                    showMessage("Report submitted to GitHub Issues!")
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(result.issueUrl))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { getApplication<Application>().startActivity(intent) }
+                    showMessage("Opening pre-filled GitHub issue...")
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(isSubmittingFeedback = false) }
+                showMessage("Could not submit report: ${err.message ?: "Error"}")
+            }
+        }
     }
 
     private fun connectMediaController() {
@@ -286,6 +410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     likedTracks = taste.liked,
                     importedTracks = importedTracks,
                     playCountsByTrack = taste.listeningStats.playCountsByTrack,
+                    region = taste.settings.resolvedRegion(),
+                    apiKey = taste.settings.youtubeApiKey,
                 )
                 val personalTracks = (taste.recent + taste.liked + importedTracks)
                     .distinctBy { it.id }
@@ -510,7 +636,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             viewModelScope.launch {
                 _state.update { it.copy(audiobooksLoading = true) }
-                val books = repo.loadAudiobooks(16)
+                val books = repo.loadAudiobooks(16, region = _state.value.settings.resolvedRegion())
                 _state.update { it.copy(audiobooks = books, audiobooksLoading = false) }
             }
         }
@@ -555,7 +681,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _state.update { it.copy(searchLoading = true) }
-            runCatching { repo.searchTracks(clean, 20) }
+            runCatching {
+                repo.searchTracks(
+                    query = clean,
+                    limit = 20,
+                    region = _state.value.settings.resolvedRegion(),
+                    apiKey = _state.value.settings.youtubeApiKey,
+                    musicOnly = true,
+                )
+            }
                 .onSuccess { items -> _state.update { it.copy(searchResults = items, searchLoading = false) } }
                 .onFailure {
                     _state.update { it.copy(searchLoading = false) }
@@ -571,6 +705,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playTrack(track: Track) {
+        activeRadioStation = null
+        radioFallbackIndex = 0
         controller?.pause()
         finishListeningSession()
         if (!track.isLiveRadio) beginListeningSession(track)
@@ -626,6 +762,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playRadioStation(station: RadioStation) {
+        activeRadioStation = station
+        radioFallbackIndex = 0
         controller?.pause()
         finishListeningSession()
         val radioTrack = Track(
@@ -744,7 +882,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadRadioQueue(seed: Track, replace: Boolean) {
         if (radioLoading) return
         radioLoading = true
-        runCatching { repo.getRadioTracks(seed, 15) }
+        runCatching {
+            repo.getRadioTracks(
+                seed = seed,
+                limit = 15,
+                region = _state.value.settings.resolvedRegion(),
+                apiKey = _state.value.settings.youtubeApiKey,
+            )
+        }
             .onSuccess { fresh ->
                 if (fresh.isNotEmpty()) {
                     _state.update { st ->
@@ -809,7 +954,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication(),
                     store = store,
                     resolved = resolved,
-                    saveToPublicMusic = _state.value.settings.saveToPublicMusic,
+                    saveToPublicMusic = false,
                 )
             }.onSuccess { saved ->
                 _state.update { st ->
@@ -827,12 +972,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeOffline(track: Track) {
         store.removeOfflineFile(track)
-        _state.update { st ->
-            val updated = st.offline.filterNot { it.id == track.id }
-            store.saveOffline(updated)
-            st.copy(offline = updated)
+        val cachedMatch = _state.value.cached.find { it.id == track.id }
+        if (cachedMatch != null) {
+            store.removeCachedFile(cachedMatch)
         }
-        showMessage("Removed from Downloads")
+        _state.update { st ->
+            val updatedOffline = st.offline.filterNot { it.id == track.id }
+            val updatedCached = st.cached.filterNot { it.id == track.id }
+            store.saveOffline(updatedOffline)
+            store.saveCachedTracks(updatedCached)
+            st.copy(offline = updatedOffline, cached = updatedCached)
+        }
+        showMessage("Permanently deleted from private storage")
     }
 
     fun clearAllOffline() {

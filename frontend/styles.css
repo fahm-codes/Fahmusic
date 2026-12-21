@@ -1015,3 +1015,55 @@ input[type="range"]::-webkit-slider-thumb {
   z-index: 95;
 }
 .toast[hidden] { display: none; }
+
+/* Custom Matte Black Splash Screen (~0.9s fade-out) */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  opacity: 1;
+  transition: opacity 0.42s ease;
+}
+.splash-overlay.fade-out { opacity: 0; pointer-events: none; }
+.splash-overlay img { width: 132px; height: 132px; object-fit: contain; }
+
+/* Light Mode Liquid Glass Override (all 4 themes) */
+:root[data-mode="light"] {
+  --bg: #f5f6fa;
+  --bg-top: #ffffff;
+  --text: #0f172a;
+  --muted: #475569;
+  --glass: linear-gradient(155deg, rgba(255, 255, 255, 0.90) 0%, rgba(248, 250, 252, 0.72) 100%);
+  --glass-strong: linear-gradient(160deg, rgba(255, 255, 255, 0.96) 0%, rgba(241, 245, 249, 0.90) 100%);
+  --glass-border: rgba(15, 23, 42, 0.14);
+  --glass-spec: inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+  --accent-soft: var(--accent-deep);
+}
+:root[data-mode="light"] .sp-pill,
+:root[data-mode="light"] .drawer-item,
+:root[data-mode="light"] .plus-btn,
+:root[data-mode="light"] .icon-btn.big,
+:root[data-mode="light"] .play-icon,
+:root[data-mode="light"] .util-btn,
+:root[data-mode="light"] .text-white-btn,
+:root[data-mode="light"] .sp-outline-btn,
+:root[data-mode="light"] .dialog-input,
+:root[data-mode="light"] .form-row input {
+  color: #0f172a;
+}
+:root[data-mode="light"] .sp-pill.active,
+:root[data-mode="light"] .sp-green-btn,
+:root[data-mode="light"] .green-play-fab {
+  color: #ffffff;
+}
+:root[data-mode="light"] .bnav-item { color: rgba(15, 23, 42, 0.58); }
+:root[data-mode="light"] .bnav-item.active {
+  color: #0f172a;
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.30);
+}
+:root[data-mode="light"] .dialog-item { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.10); color: #0f172a; }

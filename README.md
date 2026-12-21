@@ -27,7 +27,15 @@
 
 ---
 
-Fahmusic is a free Android music player for Bengali music, radio, and personal libraries. Streaming requires an internet connection; playlists and downloaded audio are stored locally on the device.
+- Built by **FahmCodes / Md Fahmid Hasan Sunny** · `v1.1.4`
+- Private in-app offline storage (no public file manager clutter).
+- In-app APK updater with automatic cleanup of old APK files after install.
+- Report & Feedback directly to GitHub Issues (plus 3x Shake-to-Report on Android).
+- Global Region & Age profile, Dark/Light mode, custom matte black splash screen (~0.9s), YouTube Data API v3 `videoCategoryId=10` filtering & negative keywords (`cover`, `live`, `acoustic`).
+
+---
+
+Fahmusic is a free Android music player for global and Bengali music, radio, and personal libraries. Streaming requires an internet connection; playlists and downloaded audio are stored privately on the device.
 
 ## Features
 

@@ -1,6 +1,7 @@
 package com.fahmusic.app.data
 
 import android.text.Html
+import com.fahmusic.app.BuildConfig
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,9 +42,17 @@ class YouTubeRepository {
     private val streamTtlMs = 20L * 60L * 1000L
 
     private val videoIdRegex = Regex("""(?:[?&]v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})""")
+    private val isoDurationRegex = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?""")
     private val cleanTitleRegex = Regex(
         """\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric(?:s)?(?:\s*video)?|hd|4k|mv|full\s*video|audio)[\)\]]""",
         RegexOption.IGNORE_CASE,
+    )
+    private val negativeMusicKeywords = listOf(
+        "cover", "live", "acoustic", "karaoke", "reaction", "unplugged",
+        "mashup", "jukebox", "nonstop", "non-stop", "full album", "compilation",
+        "playlist", "1 hour", "2 hour", "3 hour", "lesson", "grammar",
+        "tutorial", "explained", "lecture", "syllabus", "class ", "chapter ",
+        "byakoron", "ব্যাকরণ", "সমাস", "ক্লাস",
     )
     private val lrcLineRegex = Regex("""\[(\d+):(\d+(?:\.\d+)?)\](.*)""")
     private val spotifyPlaylistUrlRegex = Regex("""^https://open\.spotify\.com/playlist/([A-Za-z0-9]+)(?:[/?#].*)?$""")
@@ -52,22 +61,64 @@ class YouTubeRepository {
     private val spotifyArtistRegex = Regex("""<h4\b[^>]*>(.*?)</h4>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val spotifyDurationRegex = Regex("""data-testid="duration-cell"[^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
+    // Updated live radio streams with verified directory primary + backup URLs
     val radioStations = listOf(
-        RadioStation("radio-bd-betar", "Bangladesh Betar", "Live Radio • Dhaka", "https://stream.zeno.fm/49e4y2f3h48uv", 0xFFFF6B6BL),
-        RadioStation("radio-dhaka-fm", "Dhaka FM 90.4", "Live Radio • Bangla", "https://stream.zeno.fm/09w2a3f3h48uv", 0xFF2E77D0L),
-        RadioStation("radio-bangla-hits", "Bangla Classic Hits", "24/7 Non-Stop Radio", "https://stream.zeno.fm/f3wvbbqmdg8uv", 0xFFE13300L),
-        RadioStation("radio-lofi-chill", "Late Night Lo-Fi", "Chill Beats Radio", "https://streams.ilovemusic.de/iloveradio17.mp3", 0xFF8D67ABL),
+        RadioStation(
+            id = "radio-bd-betar",
+            title = "Bangladesh Betar",
+            subtitle = "Live Radio • Dhaka",
+            streamUrl = "https://stream.zeno.fm/8sn7cac604zuv",
+            colorHex = 0xFFFF6B6BL,
+        ),
+        RadioStation(
+            id = "radio-dhaka-fm",
+            title = "Dhaka FM 90.4",
+            subtitle = "Live Radio • Bangla",
+            streamUrl = "https://play.dhakafm904.com/;",
+            colorHex = 0xFF2E77D0L,
+            fallbackUrls = listOf("http://118.179.219.244:8000/;?n=d70ecddb2aebf420177c"),
+        ),
+        RadioStation(
+            id = "radio-lofi-chill",
+            title = "Late Night Lo-Fi",
+            subtitle = "Chillhop 24/7 Radio",
+            streamUrl = "https://streams.fluxfm.de/Chillhop/mp3-128/",
+            colorHex = 0xFF8D67ABL,
+            fallbackUrls = listOf("https://ice1.somafm.com/groovesalad-128-mp3"),
+        ),
+        RadioStation(
+            id = "radio-nightride",
+            title = "Chillsynth FM",
+            subtitle = "Global Synthwave Radio",
+            streamUrl = "https://stream.nightride.fm/chillsynth.mp3",
+            colorHex = 0xFFE13300L,
+            fallbackUrls = listOf("https://ice6.somafm.com/lush-128-mp3"),
+        ),
     )
 
     val browseCategories = listOf(
         "Bangla Hits" to 0xFFE8115BL,
-        "Band & Rock" to 0xFF148A08L,
-        "Rabindra" to 0xFF8D67ABL,
-        "Nazrul Geeti" to 0xFFBC5900L,
+        "Global Top 50" to 0xFF148A08L,
+        "Band & Rock" to 0xFF8D67ABL,
+        "Hindi Romance" to 0xFFBC5900L,
         "Lo-Fi Chill" to 0xFF509BF5L,
-        "Hindi Hits" to 0xFFDC148CL,
+        "Coke Studio" to 0xFFDC148CL,
         "Audiobooks" to 0xFF0284C7L,
-        "Islamic" to 0xFF477D95L,
+        "Pop & R&B" to 0xFF477D95L,
+    )
+
+    private val regionalTrendingQueries = mapOf(
+        AppRegion.BD to ("Trending in Bangladesh" to "bangla hit songs official audio"),
+        AppRegion.IN to ("Trending in India" to "hindi bollywood hit songs official audio"),
+        AppRegion.PK to ("Trending in Pakistan" to "pakistani pop coke studio official audio"),
+        AppRegion.GB to ("Trending in UK" to "uk top hits official audio"),
+        AppRegion.US to ("Trending in US" to "billboard hot 100 official audio"),
+        AppRegion.CA to ("Trending in Canada" to "canada top hits official audio"),
+        AppRegion.AU to ("Trending in Australia" to "australia top hits official audio"),
+        AppRegion.AE to ("Trending in UAE" to "arabic english top hits official audio"),
+        AppRegion.JP to ("Trending in Japan" to "j-pop top hits official audio"),
+        AppRegion.KR to ("Trending in South Korea" to "k-pop top hits official audio"),
+        AppRegion.GLOBAL to ("Global Top Hits" to "global top music hits official audio"),
     )
 
     private val tasteShelves = listOf(
@@ -76,52 +127,31 @@ class YouTubeRepository {
             artists = listOf(
                 "BAGDHARA", "Odd Signature", "Shunno", "Highway", "Aftermath Bangladesh",
                 "Band Lalon", "Warfaze", "Shironamhin", "Ashes Bangladesh", "Level Five",
-                "AvoidRafa", "Anupam Roy", "Rupam Islam", "Lagnajita Chakraborty",
-                "Habib Wahid", "Minar Rahman", "Arnob", "Anweshaa", "Sanjoy",
-                "Pritom Hasan", "Shibu", "Shitom Ahmed", "Angel Noor",
+                "AvoidRafa", "Anupam Roy", "Rupam Islam", "Habib Wahid", "Minar Rahman",
+                "Arnob", "Pritom Hasan",
             ),
             seedQueries = listOf(
-                "Amar Kobita BAGDHARA",
-                "Sritir Chera Pata Odd Signature",
-                "Pochish Bochhor BAGDHARA",
-                "Shotto BAGDHARA",
-                "Bangla Pop",
-                "Hot Hits Bangladesh",
-                "BAGDHARA Mix",
-                "BAGDHARA Radio",
-                "Band Lalon Radio",
-                "Odd Signature Radio",
-                "Highway Radio",
-                "Anupam Roy Radio",
-                "Habib Wahid Radio",
-                "This Is Highway",
+                "Amar Kobita BAGDHARA official audio",
+                "Sritir Chera Pata Odd Signature audio",
+                "Warfaze official audio",
+                "Shironamhin official audio",
+                "Habib Wahid official audio",
+                "Pritom Hasan official audio",
             ),
         ),
         TasteShelf(
             title = "Pakistani & Coke Studio",
             artists = listOf(
                 "Murtaza Qizilbash", "Samar Jafri", "Abdul Hannan", "Kaavish", "Maanu",
-                "Annural Khalid", "Ali Zafar", "Quratulain Balouch", "Bayaan", "Atif Aslam",
-                "Rahat Fateh Ali Khan", "Farhan Saeed", "Nusrat Fateh Ali Khan", "Shilpa Rao",
-                "Nabeel Shaukat", "Zain Zohaib", "aleemrk", "Nehaal Naseem", "The Rish",
-                "Ahmad Hassan", "Asim Azhar",
+                "Annural Khalid", "Ali Zafar", "Bayaan", "Atif Aslam", "Rahat Fateh Ali Khan",
+                "Farhan Saeed", "Asim Azhar",
             ),
             seedQueries = listOf(
-                "Bhool Murtaza Qizilbash",
-                "Chalo Door Kahin Samar Jafri",
-                "Khasara Murtaza Qizilbash",
-                "Jhol Coke Studio",
-                "Coke Studio Season 10 Episode 03",
-                "Best of: Coke Studio",
-                "Murtaza Qizilbash Mix",
-                "Murtaza Qizilbash Radio",
-                "Samar Jafri Mix",
-                "Ahmad Hassan Mix",
-                "This Is Murtaza Qizilbash",
-                "This Is Ali Zafar",
-                "Punjabi Sauce",
-                "New Pakistani Pop",
-                "South Asian Sufi",
+                "Jhol Coke Studio official audio",
+                "Chalo Door Kahin Samar Jafri audio",
+                "Bhool Murtaza Qizilbash audio",
+                "Atif Aslam official audio",
+                "Kaavish official audio",
             ),
         ),
         TasteShelf(
@@ -129,31 +159,22 @@ class YouTubeRepository {
             artists = listOf(
                 "Pritam", "Vishal Mishra", "Arijit Singh", "Navjot Ahuja", "Vishal-Shekhar",
                 "Garvit-Priyansh", "Amaal Mallik", "Anuv Jain", "Faheem Abdullah",
-                "Ram Sampath", "Rekha Bhardwaj", "MYNK", "Havi",
             ),
             seedQueries = listOf(
-                "Khat Navjot Ahuja",
-                "Aankhein Garvit-Priyansh",
-                "Ek Naya Dil",
-                "Mera Yaara",
-                "Tu Mera Sukoon Hai",
-                "Ek Villain",
-                "Paap",
-                "Best of Romance: Atif Aslam",
-                "Romantic - Hindi radio station",
-                "Chai & Chill",
-                "Musafir Cafe Songs",
+                "Khat Navjot Ahuja audio",
+                "Arijit Singh official audio",
+                "Anuv Jain official audio",
+                "Vishal Mishra official audio",
             ),
         ),
         TasteShelf(
-            title = "Crossover",
-            artists = listOf("The Weeknd", "Ariana Grande", "Future", "Doja Cat"),
+            title = "Global Pop & Crossover",
+            artists = listOf("The Weeknd", "Ariana Grande", "Billie Eilish", "Dua Lipa", "Bruno Mars", "Doja Cat"),
             seedQueries = listOf(
-                "The Weeknd Radio",
-                "The Weeknd",
-                "Ariana Grande",
-                "Future",
-                "Doja Cat",
+                "The Weeknd official audio",
+                "Billie Eilish official audio",
+                "Dua Lipa official audio",
+                "Bruno Mars official audio",
             ),
         ),
     )
@@ -163,6 +184,8 @@ class YouTubeRepository {
         likedTracks: List<Track> = emptyList(),
         importedTracks: List<Track> = emptyList(),
         playCountsByTrack: Map<String, Int> = emptyMap(),
+        region: AppRegion = AppRegion.BD,
+        apiKey: String = "",
     ): List<HomeSection> = coroutineScope {
         val candidates = tasteShelves.mapIndexed { index, shelf ->
             val affinities = shelf.artists.mapNotNull { artist ->
@@ -177,13 +200,19 @@ class YouTubeRepository {
         }.sortedWith(compareByDescending<ShelfCandidate> { it.score }.thenBy { it.originalIndex })
         val dayIndex = (System.currentTimeMillis() / 86_400_000L).toInt()
 
-        candidates.map { candidate ->
+        val regional = regionalTrendingQueries[region] ?: regionalTrendingQueries[AppRegion.GLOBAL]!!
+        val regionalJob = async(Dispatchers.IO) {
+            val tracks = runSafeSearch(regional.second, 10, region, apiKey)
+            HomeSection(title = regional.first, query = regional.second, tracks = tracks)
+        }
+
+        val shelfJobs = candidates.map { candidate ->
             val query = candidate.topArtist?.let { affinity ->
                 val artistSeeds = candidate.shelf.seedQueries.filter {
                     it.contains(affinity.artist, ignoreCase = true)
                 }
                 if (artistSeeds.isEmpty()) {
-                    "${affinity.artist} songs"
+                    "${affinity.artist} official audio"
                 } else {
                     artistSeeds[Math.floorMod(dayIndex, artistSeeds.size)]
                 }
@@ -193,19 +222,24 @@ class YouTubeRepository {
             }
 
             async(Dispatchers.IO) {
-                val tracks = try {
-                    searchTracks(query, 10)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    emptyList()
-                }
-                HomeSection(
-                    title = candidate.shelf.title,
-                    query = query,
-                    tracks = tracks,
-                )
+                val tracks = runSafeSearch(query, 10, region, apiKey)
+                HomeSection(title = candidate.shelf.title, query = query, tracks = tracks)
             }
-        }.awaitAll().filter { it.tracks.isNotEmpty() }
+        }
+
+        (listOf(regionalJob) + shelfJobs).awaitAll().filter { it.tracks.isNotEmpty() }
+    }
+
+    private suspend fun runSafeSearch(
+        query: String,
+        limit: Int,
+        region: AppRegion,
+        apiKey: String,
+    ): List<Track> = try {
+        searchTracks(query, limit, region = region, apiKey = apiKey, musicOnly = true)
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        emptyList()
     }
 
     private fun artistAffinity(
@@ -238,21 +272,151 @@ class YouTubeRepository {
     private fun trackMatchesArtist(track: Track, artist: String): Boolean =
         "${track.artist} ${track.title} ${track.album}".contains(artist, ignoreCase = true)
 
-    suspend fun loadAudiobooks(limit: Int = 16): List<Track> =
-        runCatching { searchTracks("bangla audiobook golpo full audio", limit) }.getOrDefault(emptyList())
-
-    suspend fun searchTracks(query: String, limit: Int = 20): List<Track> =
-        withContext(Dispatchers.IO) {
-            val clean = query.trim()
-            if (clean.isEmpty()) return@withContext emptyList()
-            val qh = ServiceList.YouTube.searchQHFactory.fromQuery(clean)
-            val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
-            info.relatedItems
-                .filterIsInstance<StreamInfoItem>()
-                .mapNotNull { it.toTrack() }
-                .distinctBy { it.id }
-                .take(limit)
+    suspend fun loadAudiobooks(limit: Int = 16, region: AppRegion = AppRegion.BD): List<Track> {
+        val query = if (region == AppRegion.BD || region == AppRegion.IN) {
+            "bangla audiobook golpo full audio"
+        } else {
+            "full audiobook classic story"
         }
+        return runCatching {
+            searchTracks(query, limit, region = region, musicOnly = false)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchTracks(
+        query: String,
+        limit: Int = 20,
+        region: AppRegion = AppRegion.GLOBAL,
+        apiKey: String = "",
+        musicOnly: Boolean = true,
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+
+        val effectiveKey = apiKey.trim().ifBlank { BuildConfig.YOUTUBE_API_KEY }
+        if (musicOnly && effectiveKey.isNotBlank()) {
+            val apiResults = runCatching {
+                searchYouTubeDataApi(clean, limit, region, effectiveKey)
+            }.getOrNull()
+            if (!apiResults.isNullOrEmpty()) return@withContext apiResults
+        }
+
+        // Fallback: NewPipeExtractor with strict single-track + negative keyword filtering
+        val extractorQuery = if (musicOnly) {
+            "$clean song -cover -live -acoustic -grammar -lesson"
+        } else {
+            clean
+        }
+        val qh = ServiceList.YouTube.searchQHFactory.fromQuery(extractorQuery)
+        val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
+        info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { it.toTrack() }
+            .filter { !musicOnly || isValidSingleMusicTrack(it) }
+            .distinctBy { it.id }
+            .take(limit)
+    }
+
+    /**
+     * YouTube Data API v3 search strictly constrained to music videos
+     * (`type=video`, `videoCategoryId=10`), plus negative keyword & single-track duration filtering.
+     */
+    private fun searchYouTubeDataApi(
+        query: String,
+        limit: Int,
+        region: AppRegion,
+        apiKey: String,
+    ): List<Track> {
+        val searchUrl = "https://www.googleapis.com/youtube/v3/search".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet")
+            .addQueryParameter("type", "video")
+            .addQueryParameter("videoCategoryId", "10")
+            .addQueryParameter("maxResults", minOf(limit * 2, 50).toString())
+            .addQueryParameter("q", "$query -cover -live -acoustic")
+            .apply {
+                if (region != AppRegion.GLOBAL) {
+                    addQueryParameter("regionCode", region.code)
+                }
+            }
+            .addQueryParameter("key", apiKey)
+            .build()
+
+        val searchReq = Request.Builder().url(searchUrl).build()
+        val rawItems = OkHttpDownloader.httpClient.newCall(searchReq).execute().use { resp ->
+            if (!resp.isSuccessful) error("YouTube Data API error (${resp.code})")
+            JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                .getAsJsonArray("items")
+                ?: return emptyList()
+        }
+
+        val candidates = rawItems.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val id = obj.getAsJsonObject("id")?.get("videoId")?.takeIf { !it.isJsonNull }?.asString ?: return@mapNotNull null
+            val snippet = obj.getAsJsonObject("snippet") ?: return@mapNotNull null
+            val title = snippet.get("title")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+            val channel = snippet.get("channelTitle")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            val thumb = snippet.getAsJsonObject("thumbnails")
+                ?.let { it.getAsJsonObject("high") ?: it.getAsJsonObject("medium") ?: it.getAsJsonObject("default") }
+                ?.get("url")?.takeIf { !it.isJsonNull }?.asString
+                ?: fallbackThumb(id)
+            if (title.isBlank()) return@mapNotNull null
+            Track(
+                id = id,
+                title = Html.fromHtml(title, Html.FROM_HTML_MODE_LEGACY).toString(),
+                artist = cleanArtist(channel),
+                durationSec = 0L,
+                thumbnailUrl = thumb,
+                sourceUrl = "https://www.youtube.com/watch?v=$id",
+            )
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        // Enrich durations from /videos to reject multi-song playlists/jukeboxes (>10 min)
+        val durations = mutableMapOf<String, Long>()
+        runCatching {
+            val detailsUrl = "https://www.googleapis.com/youtube/v3/videos".toHttpUrl().newBuilder()
+                .addQueryParameter("part", "contentDetails")
+                .addQueryParameter("id", candidates.joinToString(",") { it.id })
+                .addQueryParameter("key", apiKey)
+                .build()
+            OkHttpDownloader.httpClient.newCall(Request.Builder().url(detailsUrl).build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val arr = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject.getAsJsonArray("items")
+                arr?.forEach { el ->
+                    val o = el.asJsonObject
+                    val vid = o.get("id")?.asString ?: return@forEach
+                    val iso = o.getAsJsonObject("contentDetails")?.get("duration")?.asString.orEmpty()
+                    durations[vid] = parseIsoDuration(iso)
+                }
+            }
+        }
+
+        return candidates
+            .map { it.copy(durationSec = durations[it.id] ?: it.durationSec) }
+            .filter { isValidSingleMusicTrack(it) }
+            .distinctBy { it.id }
+            .take(limit)
+    }
+
+    private fun isValidSingleMusicTrack(track: Track): Boolean {
+        val lowerTitle = track.title.lowercase()
+        val lowerArtist = track.artist.lowercase()
+        if (negativeMusicKeywords.any { kw -> lowerTitle.contains(kw) }) return false
+        if (lowerArtist.contains("education") || lowerArtist.contains("academy") || lowerArtist.contains("grammar")) {
+            return false
+        }
+        // Single-track duration guard: reject teasers (<35s) and long playlists/mashups (>10m)
+        if (track.durationSec in 1L..35L || track.durationSec > 600L) return false
+        return true
+    }
+
+    private fun parseIsoDuration(iso: String): Long {
+        val m = isoDurationRegex.matchEntire(iso) ?: return 0L
+        val h = m.groupValues[1].toLongOrNull() ?: 0L
+        val min = m.groupValues[2].toLongOrNull() ?: 0L
+        val sec = m.groupValues[3].toLongOrNull() ?: 0L
+        return h * 3600L + min * 60L + sec
+    }
 
     suspend fun resolveStream(track: Track, forceRefresh: Boolean = false): ResolvedStream =
         withContext(Dispatchers.IO) {
@@ -263,7 +427,7 @@ class YouTubeRepository {
 
             val isSpotifyImported = track.id.startsWith("spotify_") && track.sourceUrl.isBlank()
             val sourceTrack = if (isSpotifyImported) {
-                searchTracks("${track.title} ${track.artist} audio", 1).firstOrNull()
+                searchTracks("${track.title} ${track.artist} official audio", 1, musicOnly = true).firstOrNull()
                     ?: error("No playable match found for “${track.title}”.")
             } else {
                 track
@@ -317,7 +481,7 @@ class YouTubeRepository {
                 .build()
             val metadataRequest = Request.Builder()
                 .url(metadataUrl)
-                .header("User-Agent", "Fahmusic-Android/1.0")
+                .header("User-Agent", "Fahmusic-Android/1.1.4")
                 .build()
             val metadata = OkHttpDownloader.httpClient.newCall(metadataRequest).execute().use { response ->
                 if (!response.isSuccessful) error("Spotify could not load this playlist (${response.code}).")
@@ -372,28 +536,32 @@ class YouTubeRepository {
         }
     }
 
-    suspend fun getRadioTracks(seed: Track, limit: Int = 15): List<Track> =
-        withContext(Dispatchers.IO) {
-            if (seed.isLiveRadio) return@withContext emptyList()
-            val url = seed.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${seed.id}" }
-            val related = runCatching {
-                val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-                info.relatedItems
-                    .filterIsInstance<StreamInfoItem>()
-                    .mapNotNull { it.toTrack() }
-                    .filter { it.id != seed.id }
-            }.getOrDefault(emptyList())
+    suspend fun getRadioTracks(
+        seed: Track,
+        limit: Int = 15,
+        region: AppRegion = AppRegion.BD,
+        apiKey: String = "",
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (seed.isLiveRadio) return@withContext emptyList()
+        val url = seed.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${seed.id}" }
+        val related = runCatching {
+            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+            info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { it.toTrack() }
+                .filter { it.id != seed.id && isValidSingleMusicTrack(it) }
+        }.getOrDefault(emptyList())
 
-            if (related.isNotEmpty()) {
-                return@withContext related.distinctBy { it.id }.take(limit)
-            }
-
-            runCatching {
-                searchTracks("${seed.artist} ${seed.title} song", limit + 4)
-                    .filter { it.id != seed.id }
-                    .take(limit)
-            }.getOrDefault(emptyList())
+        if (related.isNotEmpty()) {
+            return@withContext related.distinctBy { it.id }.take(limit)
         }
+
+        runCatching {
+            searchTracks("${seed.artist} official audio", limit + 4, region = region, apiKey = apiKey, musicOnly = true)
+                .filter { it.id != seed.id }
+                .take(limit)
+        }.getOrDefault(emptyList())
+    }
 
     suspend fun fetchLyrics(track: Track): LyricsResult = withContext(Dispatchers.IO) {
         if (track.isLiveRadio) return@withContext LyricsResult(found = false)
@@ -418,7 +586,7 @@ class YouTubeRepository {
         for (httpUrl in candidates) {
             val req = Request.Builder()
                 .url(httpUrl)
-                .header("User-Agent", "Fahmusic-Android/1.0")
+                .header("User-Agent", "Fahmusic-Android/1.1.4")
                 .build()
             val parsed = runCatching {
                 OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->

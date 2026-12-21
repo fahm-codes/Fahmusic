@@ -1,6 +1,7 @@
 package com.fahmusic.app.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -55,7 +56,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -68,12 +71,15 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image as PlaylistCoverIcon
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Message
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
@@ -122,6 +128,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -135,6 +143,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.fahmusic.app.BuildConfig
 import com.fahmusic.app.R
+import com.fahmusic.app.data.AppRegion
 import com.fahmusic.app.data.AppTab
 import com.fahmusic.app.data.AppTheme
 import com.fahmusic.app.data.HomeFilter
@@ -144,6 +153,7 @@ import com.fahmusic.app.data.Playlist
 import com.fahmusic.app.data.PlaylistKind
 import com.fahmusic.app.data.RadioStation
 import com.fahmusic.app.data.RepeatMode
+import com.fahmusic.app.data.ReportType
 import com.fahmusic.app.data.SheetTab
 import com.fahmusic.app.data.Track
 import java.io.File
@@ -167,6 +177,19 @@ fun FahmusicRoot(vm: MainViewModel) {
     var showSleepDialog by remember { mutableStateOf(false) }
     var showImportPlaylistDialog by remember { mutableStateOf(false) }
     var importSubmitted by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
+    var fadeOutSplash by remember { mutableStateOf(false) }
+    val splashAlpha by animateFloatAsState(
+        targetValue = if (fadeOutSplash) 0f else 1f,
+        animationSpec = tween(durationMillis = 420),
+        label = "splash fade",
+    )
+    LaunchedEffect(Unit) {
+        delay(450L)
+        fadeOutSplash = true
+        delay(450L)
+        showSplash = false
+    }
     val playlistCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val playlistId = playlistForCoverChange
         playlistForCoverChange = null
@@ -267,6 +290,15 @@ fun FahmusicRoot(vm: MainViewModel) {
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 when {
+                    state.overlayPage == OverlayPage.PROFILE -> ProfileSettingsScreen(
+                        state = state,
+                        onBack = { vm.openOverlay(OverlayPage.NONE) },
+                        onSave = { age, region ->
+                            vm.updateSettings { it.copy(userAge = age, regionCode = region.code) }
+                            vm.loadHome()
+                            vm.showMessage("Profile saved (${region.label})")
+                        },
+                    )
                     state.overlayPage == OverlayPage.HISTORY -> HistoryScreen(
                         state = state,
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
@@ -284,6 +316,8 @@ fun FahmusicRoot(vm: MainViewModel) {
                         state = state,
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
                         onCheckForUpdates = { vm.checkForUpdates(showResult = true) },
+                        onDownloadAndInstall = { vm.startInAppUpdate(it) },
+                        onInstallReady = { vm.installDownloadedApk() },
                     )
                     state.overlayPage == OverlayPage.MESSAGES -> MessagesScreen(
                         state = state,
@@ -294,8 +328,15 @@ fun FahmusicRoot(vm: MainViewModel) {
                         state = state,
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
                         onSelectTheme = { theme -> vm.updateSettings { it.copy(themeId = theme.name) } },
+                        onToggleLightMode = { light -> vm.updateSettings { it.copy(lightMode = light) } },
+                        onOpenProfileSettings = { vm.openOverlay(OverlayPage.PROFILE) },
+                        onOpenFeedback = { vm.openFeedbackDialog(fromShake = false) },
+                        onSaveYouTubeApiKey = { key ->
+                            vm.updateSettings { it.copy(youtubeApiKey = key.trim()) }
+                            vm.loadHome()
+                            vm.showMessage(if (key.isBlank()) "Cleared API key" else "YouTube Data API v3 key saved")
+                        },
                         onToggleAutoRadio = { checked -> vm.updateSettings { it.copy(autoRadio = checked) } },
-                        onTogglePublicMusic = { checked -> vm.updateSettings { it.copy(saveToPublicMusic = checked) } },
                         onToggleKeepRecentOffline = { checked -> vm.updateSettings { it.copy(keepRecentTracksOffline = checked) } },
                         onSetCacheLimit = { vm.setStreamCacheLimit(it) },
                         onClearCache = { vm.clearStreamCache() },
@@ -415,10 +456,12 @@ fun FahmusicRoot(vm: MainViewModel) {
         if (state.showProfileDrawer) {
             ProfileDrawerOverlay(
                 onDismiss = { vm.setProfileDrawer(false) },
+                onProfile = { vm.openOverlay(OverlayPage.PROFILE) },
                 onStats = { vm.openOverlay(OverlayPage.STATS) },
                 onRecents = { vm.openOverlay(OverlayPage.HISTORY) },
                 onUpdates = { vm.openOverlay(OverlayPage.UPDATES) },
                 onSettings = { vm.openOverlay(OverlayPage.SETTINGS) },
+                onFeedback = { vm.openFeedbackDialog(fromShake = false) },
                 onInvite = {
                     vm.setProfileDrawer(false)
                     val send = Intent(Intent.ACTION_SEND).apply {
@@ -468,6 +511,33 @@ fun FahmusicRoot(vm: MainViewModel) {
                 onPlayFromQueue = { idx -> vm.playFromList(state.queue, idx) },
             )
         }
+
+        // Custom Splash Screen (matte black #000000, Fahmusic logo only, smooth <1s fade-out)
+        if (showSplash) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = splashAlpha }
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = SpotifyColors.current.logoRes),
+                    contentDescription = "Fahmusic",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(136.dp),
+                )
+            }
+        }
+    }
+
+    if (state.showFeedbackDialog) {
+        ReportFeedbackDialog(
+            triggeredByShake = state.feedbackSubmittedFromShake,
+            submitting = state.isSubmittingFeedback,
+            onDismiss = { if (!state.isSubmittingFeedback) vm.closeFeedbackDialog() },
+            onSubmit = { type, title, desc -> vm.submitFeedback(type, title, desc) },
+        )
     }
 
     if (showImportPlaylistDialog) {
@@ -483,31 +553,48 @@ fun FahmusicRoot(vm: MainViewModel) {
 
     state.availableUpdate?.let { update ->
         FrostedDialog(
-            title = "Fahmusic ${update.versionName} is available",
-            onDismiss = { vm.dismissAvailableUpdate() },
+            title = "Fahmusic v${update.versionName} available",
+            onDismiss = { if (!state.isDownloadingUpdate) vm.dismissAvailableUpdate() },
             content = {
-                Text(
-                    "Download the latest release. Install it over the existing app to keep your playlists and downloads.",
-                    color = SpotifyColors.Muted,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Updates download and install directly inside Fahmusic. Old APK files are deleted automatically after upgrading.",
+                        color = SpotifyColors.Muted,
+                    )
+                    if (state.isDownloadingUpdate) {
+                        val pct = (state.updateDownloadProgress * 100).toInt()
+                        Text("Downloading APK… $pct%", color = SpotifyColors.Green, fontWeight = FontWeight.SemiBold)
+                    } else if (state.downloadedApkPath != null) {
+                        Text("APK ready to install.", color = SpotifyColors.Green, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             },
             actions = {
-                TextButton(onClick = { vm.dismissAvailableUpdate() }) {
+                TextButton(
+                    enabled = !state.isDownloadingUpdate,
+                    onClick = { vm.dismissAvailableUpdate() },
+                ) {
                     Text("Later", color = SpotifyColors.Muted)
                 }
-                TextButton(onClick = {
-                    vm.dismissAvailableUpdate()
-                    val intent = android.content.Intent(
-                        android.content.Intent.ACTION_VIEW,
-                        android.net.Uri.parse(update.apkUrl),
+                TextButton(
+                    enabled = !state.isDownloadingUpdate,
+                    onClick = {
+                        if (state.downloadedApkPath != null) {
+                            vm.installDownloadedApk()
+                        } else {
+                            vm.startInAppUpdate(update)
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            state.isDownloadingUpdate -> "Downloading…"
+                            state.downloadedApkPath != null -> "Install now"
+                            else -> "Download & Install"
+                        },
+                        color = SpotifyColors.Green,
+                        fontWeight = FontWeight.Bold,
                     )
-                    try {
-                        context.startActivity(intent)
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        vm.showMessage("Could not open the APK download link.")
-                    }
-                }) {
-                    Text("Download update", color = SpotifyColors.Green)
                 }
             },
         )
@@ -622,7 +709,7 @@ private fun SpotifyChip(label: String, selected: Boolean, onClick: () -> Unit) {
             label,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = Color.White,
+            color = if (selected) Color.White else SpotifyColors.Text,
             maxLines = 1,
         )
     }
@@ -694,57 +781,100 @@ private fun HomeScreen(
                 }
             }
             else -> {
-                item {
-                    val tiles = mutableListOf<Triple<String, Brush, () -> Unit>>(
-                        Triple("Liked Songs", SpotifyColors.current.tile1) { onOpenLibraryFilter(LibraryFilter.LIKED) },
-                        Triple("Downloads", SpotifyColors.current.tile2) { onOpenLibraryFilter(LibraryFilter.OFFLINE) },
-                        Triple("History", SpotifyColors.current.tile3, onOpenHistory),
-                        Triple("Wrapped", SpotifyColors.current.tile4) { onFilter(HomeFilter.WRAPPED) },
-                    )
-                    state.playlists.take(2).forEach { pl ->
-                        tiles.add(Triple(pl.name, Brush.linearGradient(listOf(Color(0xFF282828), Color(0xFF404040)))) { onOpenPlaylist(pl) })
-                    }
-                    stations.take((8 - tiles.size).coerceAtLeast(0)).forEach { station ->
-                        tiles.add(Triple(station.title, Brush.linearGradient(listOf(Color(station.colorHex), Color(0xFF11111A)))) { onPlayRadio(station) })
-                    }
-                    state.recent.take((8 - tiles.size).coerceAtLeast(0)).forEachIndexed { index, track ->
-                        tiles.add(Triple(track.title, SpotifyColors.current.tile3) { onPlayList(state.recent, index) })
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        tiles.chunked(2).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                row.forEach { (label, brush, action) -> QuickTile(label, brush, action, Modifier.weight(1f)) }
-                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                if (state.homeFilter == HomeFilter.ALL) {
+                    item {
+                        val tiles = mutableListOf<Triple<String, Brush, () -> Unit>>(
+                            Triple("Liked Songs", SpotifyColors.current.tile1) { onOpenLibraryFilter(LibraryFilter.LIKED) },
+                            Triple("Downloads", SpotifyColors.current.tile2) { onOpenLibraryFilter(LibraryFilter.OFFLINE) },
+                            Triple("History", SpotifyColors.current.tile3, onOpenHistory),
+                            Triple("Wrapped", SpotifyColors.current.tile4) { onFilter(HomeFilter.WRAPPED) },
+                        )
+                        state.playlists.take(2).forEach { pl ->
+                            tiles.add(Triple(pl.name, Brush.linearGradient(listOf(Color(0xFF282828), Color(0xFF404040)))) { onOpenPlaylist(pl) })
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            tiles.chunked(2).forEach { row ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { (label, brush, action) -> QuickTile(label, brush, action, Modifier.weight(1f)) }
+                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
-                }
 
-                val localIds = (state.offline + state.cached).map { it.id }.toSet()
-                val recentTracks = if (state.isOnline) state.recent else state.recent.filter { it.id in localIds }
-                if (recentTracks.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Recents", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
-                                TextButton(onClick = onOpenHistory) { Text("Show all", color = SpotifyColors.Green) }
+                    // Your Library Playlists section directly on Home ("All")
+                    if (state.playlists.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Your Library", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { onOpenLibraryFilter(LibraryFilter.PLAYLISTS) }) {
+                                        Text("See all", color = SpotifyColors.Green)
+                                    }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(state.playlists, key = { it.id }) { pl ->
+                                        val cover = pl.coverUrl.ifBlank { pl.tracks.firstOrNull()?.thumbnailUrl.orEmpty() }
+                                        Column(
+                                            modifier = Modifier
+                                                .width(136.dp)
+                                                .liquidGlass(RoundedCornerShape(16.dp))
+                                                .clickable { onOpenPlaylist(pl) }
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (cover.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = cover,
+                                                    contentDescription = pl.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)),
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(SpotifyColors.current.tile1),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
+                                                }
+                                            }
+                                            Text(pl.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${pl.tracks.size} songs", fontSize = 11.sp, color = SpotifyColors.Muted)
+                                        }
+                                    }
+                                }
                             }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                itemsIndexed(recentTracks.take(10)) { index, track ->
-                                    SpotifySquareCard(track) { onPlayList(recentTracks, index) }
+                        }
+                    }
+
+                    val localIds = (state.offline + state.cached).map { it.id }.toSet()
+                    val recentTracks = if (state.isOnline) state.recent else state.recent.filter { it.id in localIds }
+                    if (recentTracks.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Recents", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = onOpenHistory) { Text("Show all", color = SpotifyColors.Green) }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    itemsIndexed(recentTracks.take(10)) { index, track ->
+                                        SpotifySquareCard(track) { onPlayList(recentTracks, index) }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                val favoriteArtists = state.liked.distinctBy { it.artist }.take(12)
-                if (favoriteArtists.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Your favorite artists", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                items(favoriteArtists) { track -> FavoriteArtistAvatar(track) }
+                if (state.homeFilter == HomeFilter.MUSIC) {
+                    val favoriteArtists = state.liked.distinctBy { it.artist }.take(12)
+                    if (favoriteArtists.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Your favorite artists", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    items(favoriteArtists) { track -> FavoriteArtistAvatar(track) }
+                                }
                             }
                         }
                     }
@@ -1036,7 +1166,7 @@ private fun QuickTile(label: String, brush: Brush, onClick: () -> Unit, modifier
             }
             Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
         }
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp))
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp))
     }
 }
 
@@ -1430,33 +1560,61 @@ private fun UpdatesScreen(
     state: UiState,
     onBack: () -> Unit,
     onCheckForUpdates: () -> Unit,
+    onDownloadAndInstall: (com.fahmusic.app.data.AppUpdateInfo) -> Unit,
+    onInstallReady: () -> Unit,
 ) {
     val notes = listOf(
-        Triple("NEW", "Fahmusic v1.1.2 is here", "Customize playlist covers, add songs from live suggestions, and check for updates from this page."),
-        Triple("AUDIOBOOKS", "Audiobooks tab added", "Open Home → Audiobooks for Bangla & English audio stories."),
-        Triple("WRAPPED", "Your Wrapped is ready", "See your top tracks, top artists and total minutes inside Home → Wrapped."),
+        Triple("v1.1.4", "Global Regions, Dark/Light & Liquid Glass", "Age & Region profile settings, Dark/Light mode toggle, distinct All/Music/Radio tabs, Your Library on Home, and matte black splash screen."),
+        Triple("AUDIO", "Music-Only Filtering & Fixed Live Radio", "YouTube Data API v3 music category (10) filtering, negative keywords (cover/live/acoustic), single-track cap, and updated Dhaka FM & Bangladesh Betar streams."),
+        Triple("UPDATES", "In-App Updater & Shake-to-Report", "In-app APK download/install with automatic old APK cleanup, private internal downloads, and 3x Shake-to-Report feedback."),
     )
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                    Text("Your updates", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+                    Text("Your updates", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                 }
-                Text("Installed version ${BuildConfig.VERSION_NAME}", color = SpotifyColors.Muted, fontSize = 13.sp)
+                Text("Installed version v${BuildConfig.VERSION_NAME}", color = SpotifyColors.Muted, fontSize = 13.sp)
+                state.availableUpdate?.let { update ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp), strong = true).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Update available: v${update.versionName}", fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
+                        if (state.isDownloadingUpdate) {
+                            Text("Downloading… ${(state.updateDownloadProgress * 100).toInt()}%", color = SpotifyColors.Text, fontSize = 13.sp)
+                        }
+                        Button(
+                            enabled = !state.isDownloadingUpdate,
+                            onClick = { if (state.downloadedApkPath != null) onInstallReady() else onDownloadAndInstall(update) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                        ) {
+                            Text(
+                                when {
+                                    state.isDownloadingUpdate -> "Downloading…"
+                                    state.downloadedApkPath != null -> "Install APK"
+                                    else -> "Download & Install"
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
                 Button(
                     onClick = onCheckForUpdates,
                     enabled = !state.isCheckingForUpdates,
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
                 ) {
                     if (state.isCheckingForUpdates) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(Modifier.width(8.dp))
-                        Text("Checking…", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Checking…", color = Color.White, fontWeight = FontWeight.Bold)
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.Black)
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(6.dp))
-                        Text("Check for updates", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Check for updates", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (!state.isOnline) {
@@ -1465,13 +1623,155 @@ private fun UpdatesScreen(
             }
         }
         items(notes) { (tag, title, body) ->
-            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1F1F1F)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tag, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Black, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Green).padding(horizontal = 7.dp, vertical = 2.dp))
-                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Column(modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tag, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Green).padding(horizontal = 7.dp, vertical = 2.dp))
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                 Text(body, fontSize = 13.sp, color = SpotifyColors.Muted)
             }
         }
     }
+}
+
+@Composable
+private fun ProfileSettingsScreen(
+    state: UiState,
+    onBack: () -> Unit,
+    onSave: (Int, AppRegion) -> Unit,
+) {
+    var ageText by remember(state.settings.userAge) {
+        mutableStateOf(if (state.settings.userAge > 0) state.settings.userAge.toString() else "")
+    }
+    var selectedRegion by remember(state.settings.regionCode) {
+        mutableStateOf(state.settings.resolvedRegion())
+    }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+                Text("Profile", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(20.dp)).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                UserAvatar(56.dp)
+                Column {
+                    Text("Fahmusic Listener", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                    Text("Global Access • ${selectedRegion.label}", fontSize = 12.5.sp, color = SpotifyColors.Muted)
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Age", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                OutlinedTextField(
+                    value = ageText,
+                    onValueChange = { value -> ageText = value.filter { it.isDigit() }.take(3) },
+                    placeholder = { Text("Enter your age (optional)", color = SpotifyColors.Muted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpotifyColors.Green,
+                        unfocusedBorderColor = SpotifyColors.Border,
+                        focusedTextColor = SpotifyColors.Text,
+                        unfocusedTextColor = SpotifyColors.Text,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Public, contentDescription = null, tint = SpotifyColors.Green, modifier = Modifier.size(18.dp))
+                    Text("Region", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                }
+                Text("Prioritizes regional trends on Home while keeping worldwide music unlocked.", fontSize = 12.sp, color = SpotifyColors.Muted)
+                AppRegion.entries.forEach { region ->
+                    val selected = region == selectedRegion
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(RoundedCornerShape(14.dp), strong = selected)
+                            .border(if (selected) 1.5.dp else 0.dp, if (selected) SpotifyColors.Green else Color.Transparent, RoundedCornerShape(14.dp))
+                            .clickable { selectedRegion = region }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(region.label, color = SpotifyColors.Text, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                        Text(region.code, color = if (selected) SpotifyColors.Green else SpotifyColors.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        item {
+            Button(
+                onClick = { onSave(ageText.toIntOrNull()?.coerceIn(0, 120) ?: 0, selectedRegion) },
+                colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Save Profile", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportFeedbackDialog(
+    triggeredByShake: Boolean,
+    submitting: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (ReportType, String, String) -> Unit,
+) {
+    var type by remember { mutableStateOf(ReportType.BUG) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+
+    FrostedDialog(
+        title = if (triggeredByShake) "Shake detected — Report & Feedback" else "Report & Feedback",
+        onDismiss = onDismiss,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Submits directly as a GitHub issue to fahm-codes/Fahmusic. Shake your phone 3x anytime to open this.", fontSize = 12.sp, color = SpotifyColors.Muted)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ReportType.entries) { item ->
+                        SpotifyChip(item.label, type == item) { type = item }
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    placeholder = { Text("Short title", color = SpotifyColors.Muted) },
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Border, focusedTextColor = SpotifyColors.Text, unfocusedTextColor = SpotifyColors.Text),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    minLines = 3,
+                    maxLines = 5,
+                    placeholder = { Text("Describe the issue or idea…", color = SpotifyColors.Muted) },
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Border, focusedTextColor = SpotifyColors.Text, unfocusedTextColor = SpotifyColors.Text),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        actions = {
+            TextButton(enabled = !submitting, onClick = onDismiss) {
+                Text("Cancel", color = SpotifyColors.Muted)
+            }
+            TextButton(
+                enabled = !submitting && title.isNotBlank() && description.isNotBlank(),
+                onClick = { onSubmit(type, title, description) },
+            ) {
+                Text(if (submitting) "Sending…" else "Submit Issue", color = SpotifyColors.Green, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
 }
 
 @Composable
@@ -1511,10 +1811,12 @@ private fun MessagesScreen(state: UiState, onBack: () -> Unit, onSend: (String) 
 @Composable
 private fun ProfileDrawerOverlay(
     onDismiss: () -> Unit,
+    onProfile: () -> Unit,
     onStats: () -> Unit,
     onRecents: () -> Unit,
     onUpdates: () -> Unit,
     onSettings: () -> Unit,
+    onFeedback: () -> Unit,
     onInvite: () -> Unit,
     onMessages: () -> Unit,
 ) {
@@ -1538,33 +1840,39 @@ private fun ProfileDrawerOverlay(
                 .clickable(onClick = {})
                 .statusBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.clickable(onClick = onProfile),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 UserAvatar(48.dp)
                 Column {
-                    Text("Fahmusic User", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Free • No Ads", fontSize = 12.sp, color = SpotifyColors.Muted)
+                    Text("Fahmusic User", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                    Text("Free • Age & Region", fontSize = 12.sp, color = SpotifyColors.Muted)
                 }
             }
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = Color(0xFF2E2E2E))
+            HorizontalDivider(color = SpotifyColors.Border)
             Spacer(Modifier.height(8.dp))
             listOf(
+                Triple("Profile (Age & Region)", Icons.Rounded.Person, onProfile),
                 Triple("Listening stats", Icons.Rounded.TrendingUp, onStats),
                 Triple("Recents", Icons.Rounded.History, onRecents),
                 Triple("Your updates", Icons.Rounded.Notifications, onUpdates),
                 Triple("Settings and privacy", Icons.Rounded.Settings, onSettings),
+                Triple("Report & Feedback", Icons.Rounded.BugReport, onFeedback),
                 Triple("Invite friend", Icons.Rounded.PersonAdd, onInvite),
                 Triple("Messages", Icons.Rounded.Message, onMessages),
             ).forEach { (label, icon, action) ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = action).padding(vertical = 12.dp, horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = action).padding(vertical = 11.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(icon, contentDescription = null, tint = SpotifyColors.Muted, modifier = Modifier.size(22.dp))
-                    Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                    Icon(icon, contentDescription = null, tint = SpotifyColors.Muted, modifier = Modifier.size(21.dp))
+                    Text(label, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = SpotifyColors.Text)
                 }
             }
         }
@@ -1685,7 +1993,7 @@ private fun SpotifyTrackRow(
         AsyncImage(model = track.thumbnailUrl, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.size(50.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Elevated))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (playing) SpotifyColors.Green else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (playing) SpotifyColors.Green else SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = buildString { append(track.artist); if (offline) append(" • Offline"); if (track.durationSec > 0) append(" • ${formatTime(track.durationSec * 1000L)}") }
             Text(sub, fontSize = 13.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1706,8 +2014,11 @@ private fun SettingsScreen(
     state: UiState,
     onBack: () -> Unit,
     onSelectTheme: (AppTheme) -> Unit,
+    onToggleLightMode: (Boolean) -> Unit,
+    onOpenProfileSettings: () -> Unit,
+    onOpenFeedback: () -> Unit,
+    onSaveYouTubeApiKey: (String) -> Unit,
     onToggleAutoRadio: (Boolean) -> Unit,
-    onTogglePublicMusic: (Boolean) -> Unit,
     onToggleKeepRecentOffline: (Boolean) -> Unit,
     onSetCacheLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
@@ -1715,25 +2026,67 @@ private fun SettingsScreen(
     onClearOffline: () -> Unit,
     onOpenSleep: () -> Unit,
 ) {
+    val context = LocalContext.current
     val totalMb = state.offline.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
     val cacheMb = state.cached.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
     val activeTheme = state.settings.resolvedTheme()
+    var ytKeyDraft by remember(state.settings.youtubeApiKey) { mutableStateOf(state.settings.youtubeApiKey) }
+
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Settings and privacy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+                Text("Settings and privacy", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp)).clickable(onClick = onOpenProfileSettings).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.Public, contentDescription = null, tint = SpotifyColors.Green)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Profile & Region", fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                    Text(
+                        "${state.settings.resolvedRegion().label}" + if (state.settings.userAge > 0) " • Age ${state.settings.userAge}" else "",
+                        fontSize = 12.5.sp,
+                        color = SpotifyColors.Muted,
+                    )
+                }
+                Text("Edit", color = SpotifyColors.Green, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Theme", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Appearance", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                Row(
+                    modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (state.settings.lightMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = SpotifyColors.Green,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(if (state.settings.lightMode) "Light Mode" else "Dark Mode", fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text)
+                        Text("Switch between Dark and Light Liquid Glass", fontSize = 12.sp, color = SpotifyColors.Muted)
+                    }
+                    Switch(
+                        checked = state.settings.lightMode,
+                        onCheckedChange = onToggleLightMode,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SpotifyColors.Green),
+                    )
+                }
+                Text("Theme", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                 Text("Choose your Liquid Glass appearance", fontSize = 12.5.sp, color = SpotifyColors.Muted)
                 AppTheme.entries.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { theme ->
                             val selected = theme == activeTheme
-                            val p = paletteFor(theme)
+                            val p = paletteFor(theme, state.settings.lightMode)
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1755,34 +2108,21 @@ private fun SettingsScreen(
                                         painter = painterResource(id = p.logoRes),
                                         contentDescription = theme.label,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.Black),
+                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black),
                                     )
                                     Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(p.brandBrush),
+                                        modifier = Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(p.brandBrush),
                                     )
                                 }
                                 Text(
                                     if (theme == AppTheme.CORAL_SUNSET) "${theme.label} (Default)" else theme.label,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = SpotifyColors.Text,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    theme.desc,
-                                    fontSize = 11.sp,
-                                    color = SpotifyColors.Muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(theme.desc, fontSize = 11.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1791,24 +2131,35 @@ private fun SettingsScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Playback", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                SettingToggleRow("Autoplay (Song Radio)", "Keep playing similar songs when queue ends", state.settings.autoRadio, onToggleAutoRadio)
-                SettingToggleRow("Save copy to Music folder", "Also save downloads in Music/Fahmusic", state.settings.saveToPublicMusic, onTogglePublicMusic)
-                SettingToggleRow(
-                    "Keep Recent Tracks Offline",
-                    "Automatically cache played tracks and the next song",
-                    state.settings.keepRecentTracksOffline,
-                    onToggleKeepRecentOffline,
-                )
+                Text("Playback & Source Filtering", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                SettingToggleRow("Autoplay (Song Radio)", "Keep playing similar single tracks when queue ends", state.settings.autoRadio, onToggleAutoRadio)
+                SettingToggleRow("Keep Recent Tracks Offline", "Automatically cache played tracks privately", state.settings.keepRecentTracksOffline, onToggleKeepRecentOffline)
+                Text("YouTube Data API v3 Key (optional)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text)
+                Text("Enables strict videoCategoryId=10 (Music only) server-side filtering.", fontSize = 11.5.sp, color = SpotifyColors.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = ytKeyDraft,
+                        onValueChange = { ytKeyDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("AIza…", color = SpotifyColors.Muted) },
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Border, focusedTextColor = SpotifyColors.Text, unfocusedTextColor = SpotifyColors.Text),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { onSaveYouTubeApiKey(ytKeyDraft) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                    ) { Text("Save", color = Color.White, fontWeight = FontWeight.Bold) }
+                }
                 Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSleep).padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column { Text("Sleep Timer", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White); Text(if (state.sleepEndsAtMs > 0L) "Active" else "Off", fontSize = 13.sp, color = SpotifyColors.Muted) }
+                    Column { Text("Sleep Timer", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SpotifyColors.Text); Text(if (state.sleepEndsAtMs > 0L) "Active" else "Off", fontSize = 13.sp, color = SpotifyColors.Muted) }
                     Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = SpotifyColors.Muted)
                 }
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Privacy & Storage", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Privacy & Private Storage", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                Text("Downloads are stored strictly inside private app storage and never appear in your device file manager.", fontSize = 12.sp, color = SpotifyColors.Muted)
                 Text(
                     "Playlists: ${state.playlists.size} • Liked: ${state.liked.size} • Downloads: ${state.offline.size} (${String.format("%.1f", totalMb)} MB)",
                     fontSize = 13.sp,
@@ -1816,21 +2167,49 @@ private fun SettingsScreen(
                 )
                 Text("Stream cache • ${String.format("%.1f", cacheMb)} MB", fontSize = 13.sp, color = SpotifyColors.Muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Cache limit", fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    Text("Cache limit", fontSize = 14.sp, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
                     listOf(1, 2, 5, 10).forEach { gb ->
                         TextButton(onClick = { onSetCacheLimit(gb) }) {
-                            Text(
-                                "${gb}G",
-                                color = if (state.settings.streamCacheLimitGb == gb) SpotifyColors.Green else SpotifyColors.Muted,
-                            )
+                            Text("${gb}G", color = if (state.settings.streamCacheLimitGb == gb) SpotifyColors.Green else SpotifyColors.Muted)
                         }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = onClearHistory) { Text("Clear history", color = Color.White) }
+                    TextButton(onClick = onClearHistory) { Text("Clear history", color = SpotifyColors.Text) }
                     TextButton(onClick = onClearOffline) { Text("Clear downloads", color = SpotifyColors.Danger) }
                 }
                 TextButton(onClick = onClearCache) { Text("Clear Stream Cache", color = SpotifyColors.Danger) }
+            }
+        }
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(18.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Support & About", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                Button(
+                    onClick = onOpenFeedback,
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.BugReport, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Report & Feedback (or Shake 3x)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                HorizontalDivider(color = SpotifyColors.Border)
+                Text("Fahmusic v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
+                Text("Built by FahmCodes / Md Fahmid Hasan Sunny", fontSize = 13.sp, color = SpotifyColors.Muted)
+                Text(
+                    "github.com/fahm-codes/Fahmusic",
+                    fontSize = 12.5.sp,
+                    color = SpotifyColors.Green,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/fahm-codes/Fahmusic"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                    },
+                )
             }
         }
     }

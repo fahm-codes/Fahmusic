@@ -12,8 +12,13 @@ android {
         applicationId = "com.fahmusic.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
+
+        val ytApiKey = (System.getenv("FAHMUSIC_YOUTUBE_API_KEY") ?: "")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "YOUTUBE_API_KEY", "\"$ytApiKey\"")
 
         vectorDrawables {
             useSupportLibrary = true

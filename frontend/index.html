@@ -13,6 +13,10 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div class="splash-overlay" id="splashOverlay">
+    <img id="splashLogo" src="logo-coral-sunset.png" alt="Fahmusic" />
+  </div>
+
   <div class="app-shell">
     <main class="content-scroll" id="contentScroll">
       <!-- HOME -->
@@ -30,6 +34,14 @@
 
         <div id="homeAllContent">
           <div class="quick-grid" id="quickGrid"></div>
+
+          <div id="homeLibrarySection" class="section-block" hidden>
+            <div class="section-head">
+              <h2>Your Library</h2>
+              <button class="text-green-btn" data-nav="library">See all</button>
+            </div>
+            <div class="h-scroll" id="homeLibraryGrid"></div>
+          </div>
 
           <div class="section-block" id="radioSection">
             <div class="section-head"><h2>Live Radio</h2></div>
@@ -112,6 +124,33 @@
         <div id="playlistDetailContainer"></div>
       </section>
 
+      <!-- PROFILE (AGE & REGION) -->
+      <section class="view" id="view-profile">
+        <header class="sp-top-bar">
+          <button class="icon-btn" data-nav="home" style="color:var(--text)">←</button>
+          <h1 class="page-title">Profile</h1>
+        </header>
+        <div class="settings-section">
+          <div style="display:flex;align-items:center;gap:12px">
+            <img class="drawer-avatar" src="logo-coral-sunset.png" alt="Fahmusic" />
+            <div>
+              <strong>Fahmusic Listener</strong>
+              <div class="muted small" id="profileRegionSummary">Global Access • Bangladesh</div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h3>Age</h3>
+          <input class="dialog-input" id="profileAgeInput" type="number" min="0" max="120" placeholder="Enter your age (optional)" style="width:100%" />
+        </div>
+        <div class="settings-section">
+          <h3>Region</h3>
+          <p class="muted small" style="margin-bottom:10px">Prioritizes regional trends while keeping global music unlocked.</p>
+          <div id="regionPickerList" class="dialog-list"></div>
+          <button class="sp-green-btn" id="saveProfileBtn" style="margin-top:12px;width:100%">Save Profile</button>
+        </div>
+      </section>
+
       <!-- PROFILE SUB-VIEWS: STATS / UPDATES / MESSAGES -->
       <section class="view" id="view-stats">
         <header class="sp-top-bar">
@@ -128,14 +167,14 @@
         </header>
         <div class="update-list">
           <div class="update-card">
-            <span class="update-tag">NEW</span>
-            <h3>Fahmusic v1.0 is live</h3>
-            <p class="muted small">Free ad-less YouTube audio streaming, Live Radio, Audiobooks, Wrapped, Collaborative Playlists, Blend, synced lyrics & offline downloads.</p>
+            <span class="update-tag">v1.1.4</span>
+            <h3>Fahmusic v1.1.4 Preview</h3>
+            <p class="muted small">Global region profiles, Dark/Light mode toggle, distinct All/Music/Radio tabs, Your Library on Home, matte black splash screen, music-only filtering, private storage &amp; Shake-to-Report.</p>
           </div>
           <div class="update-card">
-            <span class="update-tag">AUDIOBOOKS</span>
-            <h3>Audiobooks tab added</h3>
-            <p class="muted small">Tap Audiobooks from the Home filter bar to listen to Bangla & English audio stories.</p>
+            <span class="update-tag">AUDIO</span>
+            <h3>Music-Only Filtering &amp; Live Radio Fix</h3>
+            <p class="muted small">Supports YouTube Data API v3 (<code>videoCategoryId=10</code>), excludes cover/live/acoustic/grammar clutter, and upgrades Dhaka FM &amp; Bangladesh Betar with fallback streams.</p>
           </div>
           <div class="update-card">
             <span class="update-tag">WRAPPED</span>
@@ -162,8 +201,19 @@
         </header>
 
         <div class="settings-section">
-          <h3>Theme</h3>
-          <p class="muted small" style="margin-bottom:12px">Choose your Liquid Glass appearance</p>
+          <h3>Profile &amp; Appearance</h3>
+          <button class="dialog-item" id="btnOpenProfileSettings" style="margin-bottom:10px">
+            <span><strong>Profile (Age &amp; Region)</strong></span>
+            <span class="muted small" id="settingsRegionLabel">BD →</span>
+          </button>
+          <label class="toggle-row" style="margin-bottom:10px">
+            <div>
+              <strong>Light Mode</strong>
+              <div class="muted small">Switch between Dark and Light Liquid Glass</div>
+            </div>
+            <input type="checkbox" id="settingLightMode" />
+          </label>
+          <p class="muted small" style="margin-bottom:10px">Choose your Liquid Glass theme</p>
           <div class="theme-grid" id="themeGrid"></div>
         </div>
 
@@ -192,6 +242,17 @@
             <button class="sp-outline-btn" id="btnClearHistory">Clear history</button>
             <button class="sp-outline-btn danger" id="btnClearOffline">Clear downloads</button>
           </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Support &amp; About</h3>
+          <div class="btn-group" style="margin-bottom:12px">
+            <button class="sp-green-btn" id="btnOpenFeedback">Report &amp; Feedback</button>
+            <button class="sp-outline-btn" id="btnSimulateShake">Test Shake (3x)</button>
+          </div>
+          <p class="small"><strong>Fahmusic v1.1.4</strong></p>
+          <p class="muted small">Built by FahmCodes / Md Fahmid Hasan Sunny</p>
+          <p class="small" style="margin-top:4px"><a href="https://github.com/fahm-codes/Fahmusic" target="_blank" rel="noopener" style="color:var(--accent-soft);text-decoration:none">github.com/fahm-codes/Fahmusic</a></p>
         </div>
 
         <div class="settings-section">
@@ -257,6 +318,14 @@
         </div>
       </div>
       <div class="drawer-divider"></div>
+      <button class="drawer-item" data-profile-action="profile">
+        <svg class="drawer-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+        <span>Profile (Age &amp; Region)</span>
+      </button>
+      <button class="drawer-item" data-profile-action="feedback">
+        <svg class="drawer-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H5.17L4 17.17V4Z"/><path d="M12 8v4"/><path d="M12 14h.01"/></svg>
+        <span>Report &amp; Feedback</span>
+      </button>
       <button class="drawer-item" data-profile-action="stats">
         <svg class="drawer-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
         <span>Listening stats</span>

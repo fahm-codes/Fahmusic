@@ -103,6 +103,9 @@ class LocalStore(context: Context) {
         val raw = gson.fromJson(json, AppSettings::class.java) ?: return AppSettings()
         raw.copy(
             themeId = raw.resolvedTheme().name,
+            regionCode = raw.resolvedRegion().code,
+            // v1.1.4 enforces private internal storage only for downloaded tracks.
+            saveToPublicMusic = false,
             keepRecentTracksOffline = if (json.has("keepRecentTracksOffline")) raw.keepRecentTracksOffline else true,
             streamCacheLimitGb = raw.streamCacheLimitGb.takeIf { it in listOf(1, 2, 5, 10) } ?: 2,
         )
@@ -112,10 +115,19 @@ class LocalStore(context: Context) {
     fun saveSettings(settings: AppSettings) = writeJson(settingsFile, settings)
 
     @Synchronized
-    fun removeOfflineFile(track: Track) {
+    fun removeOfflineFile(track: Track): Boolean {
+        var removed = true
         track.localPath?.let { path ->
-            runCatching { File(path).delete() }
+            val file = File(path)
+            if (file.exists()) {
+                removed = file.delete()
+            }
         }
+        val fallback = offlineDir.listFiles { f -> f.nameWithoutExtension == track.id }
+        fallback?.forEach { f ->
+            if (!f.delete()) removed = false
+        }
+        return removed
     }
 
     @Synchronized

@@ -31,7 +31,16 @@ def run_checks() -> None:
     assert main._safe_filename('আমার:গান/২০২৫?', "m4a") == "আমার গান ২০২৫.m4a"
     assert main._clean_lyrics_query("Song Title (Official Music Video) | Live") == "Song Title"
 
-    # 4. Required API routes exist
+    # 4. Single-track music filtering (block covers, live, acoustic, grammar lessons, long mixes)
+    assert main._is_valid_single_music_track({"title": "Amar Kobita Official Audio", "artist": "BAGDHARA", "duration": 240})
+    assert not main._is_valid_single_music_track({"title": "Amar Kobita (Cover)", "artist": "Someone", "duration": 240})
+    assert not main._is_valid_single_music_track({"title": "Warfaze Live Concert", "artist": "Warfaze", "duration": 240})
+    assert not main._is_valid_single_music_track({"title": "Song Acoustic Version", "artist": "Artist", "duration": 240})
+    assert not main._is_valid_single_music_track({"title": "Samas Bangla Grammar Class", "artist": "Academy", "duration": 300})
+    assert not main._is_valid_single_music_track({"title": "Best Bangla Songs Jukebox", "artist": "Mix", "duration": 2400})
+    assert main._parse_iso_duration("PT4M15S") == 255
+
+    # 5. Required API routes exist
     routes = {r.path for r in main.app.routes}
     for expected in (
         "/api/health",

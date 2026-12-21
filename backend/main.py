@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import mimetypes
 import re
 import time
@@ -37,11 +38,11 @@ CLEAN_TITLE_RE = re.compile(
 
 # ponytail: single-process in-memory TTL caches; swap for Redis/SQLite if running multiple workers.
 STREAM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-HOME_CACHE: tuple[float, dict[str, Any]] | None = None
+HOME_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TTL_SECONDS = 1800
 HOME_TTL_SECONDS = 6 * 3600
 
-app = FastAPI(title="Fahmusic API", version="1.0.0")
+app = FastAPI(title="Fahmusic API", version="1.1.4")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -51,42 +52,68 @@ app.add_middleware(
     expose_headers=["Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition"],
 )
 
+NEGATIVE_MUSIC_KEYWORDS = (
+    "cover", "live", "acoustic", "karaoke", "reaction", "unplugged",
+    "mashup", "jukebox", "nonstop", "non-stop", "full album", "compilation",
+    "playlist", "1 hour", "2 hour", "3 hour", "lesson", "grammar",
+    "tutorial", "explained", "lecture", "syllabus", "class ", "chapter ",
+    "byakoron", "ব্যাকরণ", "সমাস", "ক্লাস",
+)
+
+REGIONAL_TRENDING: dict[str, tuple[str, str]] = {
+    "BD": ("Trending in Bangladesh", "bangla hit songs official audio"),
+    "IN": ("Trending in India", "hindi bollywood hit songs official audio"),
+    "PK": ("Trending in Pakistan", "pakistani pop coke studio official audio"),
+    "GB": ("Trending in UK", "uk top hits official audio"),
+    "US": ("Trending in US", "billboard hot 100 official audio"),
+    "CA": ("Trending in Canada", "canada top hits official audio"),
+    "AU": ("Trending in Australia", "australia top hits official audio"),
+    "AE": ("Trending in UAE", "arabic english top hits official audio"),
+    "JP": ("Trending in Japan", "j-pop top hits official audio"),
+    "KR": ("Trending in South Korea", "k-pop top hits official audio"),
+    "GLOBAL": ("Global Top Hits", "global top music hits official audio"),
+}
+
 RADIO_STATIONS = [
     {
         "id": "radio-bd-betar",
-        "title": "বাংলাদেশ বেতার (ঢাকা)",
-        "artist": "লাইভ বেতার",
-        "stream_url": "https://stream.zeno.fm/49e4y2f3h48uv",
-        "color": "#1db954",
+        "title": "Bangladesh Betar",
+        "artist": "Live Radio • Dhaka",
+        "stream_url": "https://stream.zeno.fm/8sn7cac604zuv",
+        "fallback_urls": [],
+        "color": "#ff6b6b",
     },
     {
         "id": "radio-dhaka-fm",
-        "title": "ঢাকা এফএম ৯০.৪",
-        "artist": "বাংলা লাইভ রেডিও",
-        "stream_url": "https://stream.zeno.fm/09w2a3f3h48uv",
-        "color": "#2563eb",
-    },
-    {
-        "id": "radio-bangla-hits",
-        "title": "বাংলা ক্লাসিক হিটস",
-        "artist": "২৪/৭ লাইভ বেতার",
-        "stream_url": "https://stream.zeno.fm/f3wvbbqmdg8uv",
-        "color": "#e11d48",
+        "title": "Dhaka FM 90.4",
+        "artist": "Live Radio • Bangla",
+        "stream_url": "https://play.dhakafm904.com/;",
+        "fallback_urls": ["http://118.179.219.244:8000/;?n=d70ecddb2aebf420177c"],
+        "color": "#2e77d0",
     },
     {
         "id": "radio-lofi-chill",
-        "title": "রাত-বিরেতে লোফাই",
-        "artist": "শান্ত মিউজিক রেডিও",
-        "stream_url": "https://streams.ilovemusic.de/iloveradio17.mp3",
-        "color": "#7c3aed",
+        "title": "Late Night Lo-Fi",
+        "artist": "Chillhop 24/7 Radio",
+        "stream_url": "https://streams.fluxfm.de/Chillhop/mp3-128/",
+        "fallback_urls": ["https://ice1.somafm.com/groovesalad-128-mp3"],
+        "color": "#8d67ab",
+    },
+    {
+        "id": "radio-nightride",
+        "title": "Chillsynth FM",
+        "artist": "Global Synthwave Radio",
+        "stream_url": "https://stream.nightride.fm/chillsynth.mp3",
+        "fallback_urls": ["https://ice6.somafm.com/lush-128-mp3"],
+        "color": "#e13300",
     },
 ]
 
 HOME_SECTIONS = [
-    ("Bangla Bands & Indie", "Amar Kobita BAGDHARA"),
-    ("Pakistani & Coke Studio", "Bhool Murtaza Qizilbash"),
-    ("Hindi Romance & OSTs", "Khat Navjot Ahuja"),
-    ("Crossover", "The Weeknd Radio"),
+    ("Bangla Bands & Indie", "Amar Kobita BAGDHARA official audio"),
+    ("Pakistani & Coke Studio", "Jhol Coke Studio official audio"),
+    ("Hindi Romance & OSTs", "Khat Navjot Ahuja official audio"),
+    ("Global Pop & Crossover", "The Weeknd official audio"),
 ]
 
 
@@ -143,7 +170,84 @@ def _ydl_extract(target: str, opts: dict[str, Any]) -> dict[str, Any]:
     return info or {}
 
 
-def _search_sync(query: str, limit: int) -> list[dict[str, Any]]:
+def _is_valid_single_music_track(item: dict[str, Any]) -> bool:
+    title = (item.get("title") or "").lower()
+    artist = (item.get("artist") or "").lower()
+    if any(kw in title for kw in NEGATIVE_MUSIC_KEYWORDS):
+        return False
+    if any(bad in artist for bad in ("education", "academy", "grammar")):
+        return False
+    dur = int(item.get("duration") or 0)
+    if 0 < dur < 35 or dur > 600:
+        return False
+    return True
+
+
+def _parse_iso_duration(iso: str) -> int:
+    m = re.match(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$", iso or "")
+    if not m:
+        return 0
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+
+
+def _search_youtube_data_api_sync(query: str, limit: int, region: str) -> list[dict[str, Any]]:
+    api_key = os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        return []
+    params: dict[str, Any] = {
+        "part": "snippet",
+        "type": "video",
+        "videoCategoryId": "10",
+        "maxResults": min(limit * 2, 50),
+        "q": f"{query} -cover -live -acoustic",
+        "key": api_key,
+    }
+    if region and region != "GLOBAL":
+        params["regionCode"] = region
+    with httpx.Client(timeout=10.0) as client:
+        r = client.get("https://www.googleapis.com/youtube/v3/search", params=params)
+        if r.status_code != 200:
+            return []
+        raw_items = r.json().get("items") or []
+        candidates: list[dict[str, Any]] = []
+        for obj in raw_items:
+            vid = (obj.get("id") or {}).get("videoId")
+            snip = obj.get("snippet") or {}
+            if not vid or not VIDEO_ID_RE.match(vid):
+                continue
+            title = html.unescape((snip.get("title") or "").strip())
+            if not title:
+                continue
+            thumbs = snip.get("thumbnails") or {}
+            thumb = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url")
+            candidates.append({
+                "id": vid,
+                "title": title,
+                "artist": re.sub(r"\s*-\s*Topic$", "", (snip.get("channelTitle") or "Unknown Artist")).strip(),
+                "duration": 0,
+                "thumbnail": thumb or _thumbnail_for(vid),
+            })
+        if candidates:
+            vr = client.get(
+                "https://www.googleapis.com/youtube/v3/videos",
+                params={"part": "contentDetails", "id": ",".join(c["id"] for c in candidates), "key": api_key},
+            )
+            if vr.status_code == 200:
+                dmap = {
+                    i["id"]: _parse_iso_duration((i.get("contentDetails") or {}).get("duration", ""))
+                    for i in (vr.json().get("items") or [])
+                    if i.get("id")
+                }
+                for c in candidates:
+                    c["duration"] = dmap.get(c["id"], 0)
+        return [c for c in candidates if _is_valid_single_music_track(c)][:limit]
+
+
+def _search_sync(query: str, limit: int, region: str = "GLOBAL", music_only: bool = True) -> list[dict[str, Any]]:
+    if music_only:
+        api_hits = _search_youtube_data_api_sync(query, limit, region)
+        if api_hits:
+            return api_hits
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -151,15 +255,23 @@ def _search_sync(query: str, limit: int) -> list[dict[str, Any]]:
         "skip_download": True,
         "ignoreerrors": True,
     }
-    info = _ydl_extract(f"ytsearch{limit}:{query}", opts)
+    search_q = f"{query} song -cover -live -acoustic -grammar -lesson" if music_only else query
+    info = _ydl_extract(f"ytsearch{min(limit * 2, 40)}:{search_q}", opts)
     entries = info.get("entries") or []
     results: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for entry in entries:
         if not entry:
             continue
         item = _normalize_entry(entry)
-        if item:
-            results.append(item)
+        if not item or item["id"] in seen:
+            continue
+        if music_only and not _is_valid_single_music_track(item):
+            continue
+        seen.add(item["id"])
+        results.append(item)
+        if len(results) >= limit:
+            break
     return results
 
 
@@ -182,7 +294,7 @@ def _radio_sync(video_id: str, limit: int, fallback_query: str = "") -> list[dic
             if not entry:
                 continue
             item = _normalize_entry(entry)
-            if item and item["id"] != video_id:
+            if item and item["id"] != video_id and _is_valid_single_music_track(item):
                 results.append(item)
     except Exception:
         results = []
@@ -267,7 +379,9 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Fahmusic",
+        "version": "1.1.4",
         "yt_dlp": yt_dlp.version.__version__,
+        "youtube_api_enabled": bool(os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()),
     }
 
 
@@ -366,26 +480,36 @@ async def spotify_playlist(
 
 
 @app.get("/api/home")
-async def home() -> dict[str, Any]:
-    global HOME_CACHE
+async def home(
+    region: str = Query("BD", max_length=10),
+) -> dict[str, Any]:
+    reg = region.strip().upper()
+    if reg not in REGIONAL_TRENDING:
+        reg = "GLOBAL"
     now = time.time()
-    if HOME_CACHE and HOME_CACHE[0] > now:
-        return HOME_CACHE[1]
+    cached = HOME_CACHE.get(reg)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    regional_title, regional_query = REGIONAL_TRENDING[reg]
+    all_defs = [(regional_title, regional_query), *HOME_SECTIONS]
 
     async def load_section(label: str, query: str) -> dict[str, Any]:
         try:
-            tracks = await asyncio.to_thread(_search_sync, query, 10)
+            tracks = await asyncio.to_thread(_search_sync, query, 10, reg, True)
         except Exception:
             tracks = []
         return {"title": label, "query": query, "tracks": tracks}
 
-    sections = await asyncio.gather(*(load_section(t, q) for t, q in HOME_SECTIONS))
+    sections = await asyncio.gather(*(load_section(t, q) for t, q in all_defs))
     payload = {
+        "version": "1.1.4",
+        "region": reg,
         "sections": [s for s in sections if s["tracks"]],
         "radio_stations": RADIO_STATIONS,
     }
     if payload["sections"]:
-        HOME_CACHE = (now + HOME_TTL_SECONDS, payload)
+        HOME_CACHE[reg] = (now + HOME_TTL_SECONDS, payload)
     return payload
 
 
@@ -393,12 +517,17 @@ async def home() -> dict[str, Any]:
 async def search(
     q: str = Query(..., min_length=1, max_length=150),
     limit: int = Query(15, ge=1, le=30),
+    region: str = Query("GLOBAL", max_length=10),
+    music_only: bool = Query(True),
 ) -> dict[str, Any]:
+    reg = region.strip().upper()
+    if reg not in REGIONAL_TRENDING:
+        reg = "GLOBAL"
     try:
-        tracks = await asyncio.to_thread(_search_sync, q.strip(), limit)
+        tracks = await asyncio.to_thread(_search_sync, q.strip(), limit, reg, music_only)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"সার্চ করা যায়নি: {exc}") from exc
-    return {"query": q.strip(), "tracks": tracks}
+        raise HTTPException(status_code=502, detail=f"Search failed: {exc}") from exc
+    return {"query": q.strip(), "region": reg, "music_only": music_only, "tracks": tracks}
 
 
 @app.get("/api/radio/{video_id}")

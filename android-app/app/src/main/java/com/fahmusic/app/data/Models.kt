@@ -49,6 +49,7 @@ data class RadioStation(
     val subtitle: String,
     val streamUrl: String,
     val colorHex: Long,
+    val fallbackUrls: List<String> = emptyList(),
 )
 
 data class HomeSection(
@@ -84,15 +85,47 @@ enum class AppTheme(val label: String, val desc: String) {
     COBALT_TANGERINE("Cobalt Tangerine", "Electric blue & tangerine"),
 }
 
+enum class AppRegion(val code: String, val label: String, val lang: String) {
+    GLOBAL("GLOBAL", "Global (Worldwide)", "en"),
+    BD("BD", "Bangladesh", "bn"),
+    IN("IN", "India", "hi"),
+    PK("PK", "Pakistan", "ur"),
+    GB("GB", "United Kingdom", "en"),
+    US("US", "United States", "en"),
+    CA("CA", "Canada", "en"),
+    AU("AU", "Australia", "en"),
+    AE("AE", "United Arab Emirates", "ar"),
+    JP("JP", "Japan", "ja"),
+    KR("KR", "South Korea", "ko");
+
+    companion object {
+        fun fromCode(code: String?): AppRegion =
+            entries.find { it.code.equals(code, ignoreCase = true) } ?: BD
+    }
+}
+
+enum class ReportType(val label: String, val githubLabel: String) {
+    BUG("Bug Report", "bug"),
+    AUDIO("Audio / Radio Issue", "audio"),
+    FEATURE("Feature Request", "enhancement"),
+}
+
 data class AppSettings(
     val autoRadio: Boolean = true,
-    val saveToPublicMusic: Boolean = true,
+    val saveToPublicMusic: Boolean = false,
     val themeId: String = AppTheme.CORAL_SUNSET.name,
+    val lightMode: Boolean = false,
+    val userAge: Int = 0,
+    val regionCode: String = AppRegion.BD.code,
+    val youtubeApiKey: String = "",
+    val githubFeedbackToken: String = "",
     val keepRecentTracksOffline: Boolean = true,
     val streamCacheLimitGb: Int = 2,
 ) {
     fun resolvedTheme(): AppTheme =
         AppTheme.entries.find { it.name == themeId } ?: AppTheme.CORAL_SUNSET
+
+    fun resolvedRegion(): AppRegion = AppRegion.fromCode(regionCode)
 }
 
 data class ListeningStats(
@@ -110,7 +143,7 @@ enum class AppTab(val label: String) {
 }
 
 enum class OverlayPage {
-    NONE, STATS, HISTORY, UPDATES, SETTINGS, MESSAGES
+    NONE, PROFILE, STATS, HISTORY, UPDATES, SETTINGS, MESSAGES
 }
 
 enum class HomeFilter(val label: String) {
