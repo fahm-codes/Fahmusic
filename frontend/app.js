@@ -23,10 +23,10 @@
   ];
 
   const THEMES = [
-    { id: "coral-sunset", name: "Coral Sunset", desc: "Warm coral & peach glow", swatch: "linear-gradient(135deg,#f43f5e,#ff6b6b,#ff9e68)", meta: "#0b0608", logo: "logo-coral-sunset.png?v=19" },
-    { id: "electric-indigo", name: "Electric Indigo", desc: "Midnight obsidian & indigo", swatch: "linear-gradient(135deg,#4f46e5,#6366f1,#818cf8)", meta: "#07070c", logo: "logo-electric-indigo.png?v=19" },
-    { id: "sunset-amber", name: "Sunset Amber", desc: "Golden amber & espresso", swatch: "linear-gradient(135deg,#b45309,#f59e0b,#fcd34d)", meta: "#0c0804", logo: "logo-sunset-amber.png?v=19" },
-    { id: "cobalt-tangerine", name: "Cobalt Tangerine", desc: "Electric blue & tangerine", swatch: "linear-gradient(135deg,#2563eb,#3b82f6,#f97316)", meta: "#050814", logo: "logo-cobalt-tangerine.png?v=19" },
+    { id: "coral-sunset", name: "Coral Sunset", desc: "Warm coral & peach glow", swatch: "linear-gradient(135deg,#f43f5e,#ff6b6b,#ff9e68)", meta: "#0b0608", logo: "logo-coral-sunset.png?v=20" },
+    { id: "electric-indigo", name: "Electric Indigo", desc: "Midnight obsidian & indigo", swatch: "linear-gradient(135deg,#4f46e5,#6366f1,#818cf8)", meta: "#07070c", logo: "logo-electric-indigo.png?v=20" },
+    { id: "sunset-amber", name: "Sunset Amber", desc: "Golden amber & espresso", swatch: "linear-gradient(135deg,#b45309,#f59e0b,#fcd34d)", meta: "#0c0804", logo: "logo-sunset-amber.png?v=20" },
+    { id: "cobalt-tangerine", name: "Cobalt Tangerine", desc: "Electric blue & tangerine", swatch: "linear-gradient(135deg,#2563eb,#3b82f6,#f97316)", meta: "#050814", logo: "logo-cobalt-tangerine.png?v=20" },
   ];
 
   function currentLogo() {
@@ -584,7 +584,7 @@
   function openFeedbackDialog(fromShake = false) {
     openDialog(
       fromShake ? "Shake detected — Report & Feedback" : "Report & Feedback",
-      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.4 diagnostics.</p>
+      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.5 diagnostics.</p>
        <input class="dialog-input" id="fbTitle" placeholder="Short title" style="width:100%;margin-bottom:8px" />
        <textarea class="dialog-input" id="fbDesc" rows="3" placeholder="Describe the bug or suggestion..." style="width:100%;border-radius:14px;resize:vertical"></textarea>
        <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="fbSendBtn">Submit Issue</button></div>`,
@@ -593,7 +593,7 @@
           const title = ($("fbTitle").value || "").trim();
           const desc = ($("fbDesc").value || "").trim();
           if (!title || !desc) { toast("Enter title and description"); return; }
-          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.4 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
+          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.5 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
           const url = `https://github.com/fahm-codes/Fahmusic/issues/new?title=${encodeURIComponent("[Bug] " + title)}&body=${encodeURIComponent(body)}`;
           window.open(url, "_blank", "noopener");
           closeDialog();
@@ -1397,8 +1397,8 @@
     $("btnRadioRefreshTop")?.addEventListener("click", () => loadAutoRadioTab(state.currentTrack, state.radioMode));
     $("sheetDownloadBtn").onclick = () => downloadTrack(state.currentTrack);
     $("sheetPlaylistBtn").onclick = () => openAddToPlaylistDialog(state.currentTrack);
-    $("openNowPlayingBtn").onclick = () => { $("nowPlayingModal").hidden = false; switchSheetTab("player"); };
-    $("closeNowPlayingBtn").onclick = () => { $("nowPlayingModal").hidden = true; };
+    $("openNowPlayingBtn").onclick = () => { $("nowPlayingModal").hidden = false; document.body.classList.add("np-open"); switchSheetTab("player"); };
+    $("closeNowPlayingBtn").onclick = () => { $("nowPlayingModal").hidden = true; document.body.classList.remove("np-open"); };
 
     $("sheetSeekBar").oninput = (e) => { if (!state.isLiveRadio && Number.isFinite(audio.duration)) audio.currentTime = (Number(e.target.value) / 100) * audio.duration; };
     audio.addEventListener("play", updatePlayButtons);

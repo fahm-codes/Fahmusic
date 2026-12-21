@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -150,6 +151,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.fahmusic.app.BuildConfig
 import com.fahmusic.app.R
@@ -528,6 +530,7 @@ fun FahmusicRoot(vm: MainViewModel) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(100f)
                     .graphicsLayer { alpha = splashAlpha }
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
@@ -777,7 +780,7 @@ private fun HomeScreen(
         when (state.homeFilter) {
             HomeFilter.AUDIOBOOKS -> {
                 item {
-                    Text("Audiobooks", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Audiobooks", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                 }
                 if (state.audiobooksLoading) {
                     item {
@@ -991,7 +994,7 @@ private fun HomeScreen(
                             if (localTracks.isEmpty()) "No tracks saved for offline listening yet." else "Available offline",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = SpotifyColors.Text,
                         )
                     }
                     if (localTracks.isNotEmpty()) {
@@ -1039,7 +1042,7 @@ private fun HomeScreen(
                                                     modifier = Modifier.size(30.dp).clip(CircleShape),
                                                 )
                                             }
-                                            Text(section.title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            Text(section.title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             itemsIndexed(section.tracks) { idx, track ->
@@ -1590,7 +1593,7 @@ private fun SpotifySquareCard(track: Track, typeLabel: String? = null, onClick: 
             modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(SpotifyColors.ElevatedSoft),
         )
         typeLabel?.let { Text(it.uppercase(), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green) }
-        Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 2, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
+        Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text, maxLines = 2, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
         Text(track.artist, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1608,7 +1611,7 @@ private fun FavoriteArtistAvatar(track: Track) {
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(72.dp).clip(CircleShape).background(SpotifyColors.Elevated),
         )
-        Text(track.artist, fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(track.artist, fontSize = 12.sp, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1632,13 +1635,13 @@ private fun FeaturedMixCard(
             )
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("MADE FOR YOU", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
-                Text(featured.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(featured.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text("${tracks.size} ${pluralWord(tracks.size, "track", "tracks")}", fontSize = 12.sp, color = SpotifyColors.Muted)
                 Text(tracks.take(3).joinToString(" • ") { it.artist }, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = onPreview) { Text("Preview", color = Color.White) }
+            TextButton(onClick = onPreview) { Text("Preview", color = SpotifyColors.Text) }
             TextButton(onClick = onAdd) {
                 Icon(Icons.Rounded.Add, contentDescription = null, tint = SpotifyColors.Green)
                 Text("Add to Library", color = SpotifyColors.Green)
@@ -1667,7 +1670,7 @@ private fun SearchScreen(
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             UserAvatar(32.dp, onClick = onOpenProfile)
-            Text("Search", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("Search", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
         }
         Spacer(Modifier.height(14.dp))
         Row(
@@ -1697,7 +1700,7 @@ private fun SearchScreen(
         when {
             state.searchLoading -> Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = SpotifyColors.Green) }
             state.searchQuery.isBlank() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { Text("Browse all", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+                item { Text("Browse all", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text) }
                 items(categories.chunked(2)) { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         pair.forEach { (title, colorHex) ->
@@ -1749,7 +1752,7 @@ private fun DownloadsScreen(
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UserAvatar(32.dp, onClick = onOpenProfile)
             Spacer(Modifier.width(12.dp))
-            Text("Downloads", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
+            Text("Downloads", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
             TextButton(onClick = onClear) { Text("Clear", color = SpotifyColors.Muted) }
         }
         Spacer(Modifier.height(10.dp))
@@ -1770,8 +1773,8 @@ private fun HistoryScreen(
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-            Text("Recents", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+            Text("Recents", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
             TextButton(onClick = onClear) { Text("Clear", color = SpotifyColors.Muted) }
         }
         Spacer(Modifier.height(10.dp))
@@ -1804,7 +1807,7 @@ private fun LibraryScreen(
         val visibleTracks = if (state.isOnline) openedPlaylist.tracks else openedPlaylist.tracks.filter { it.id in cachedIds }
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                IconButton(onClick = { onOpenPlaylist(null) }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                IconButton(onClick = { onOpenPlaylist(null) }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { onRenamePlaylist(openedPlaylist) }) { Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = SpotifyColors.Muted) }
                 IconButton(onClick = { onDeletePlaylist(openedPlaylist.id) }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = SpotifyColors.Muted) }
@@ -1828,7 +1831,7 @@ private fun LibraryScreen(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Text(openedPlaylist.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(openedPlaylist.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
             val meta = buildString {
                 append("${openedPlaylist.kind.label} • ${visibleTracks.size} ${pluralWord(visibleTracks.size, "song", "songs")}")
                 if (openedPlaylist.inviteCode.isNotEmpty()) append(" • ${openedPlaylist.inviteCode}")
@@ -1874,8 +1877,8 @@ private fun LibraryScreen(
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UserAvatar(32.dp, onClick = onOpenProfile)
             Spacer(Modifier.width(12.dp))
-            Text("Your Library", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
-            IconButton(onClick = onCreateClick) { Icon(Icons.Rounded.Add, contentDescription = "Create", tint = Color.White, modifier = Modifier.size(28.dp)) }
+            Text("Your Library", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, modifier = Modifier.weight(1f))
+            IconButton(onClick = onCreateClick) { Icon(Icons.Rounded.Add, contentDescription = "Create", tint = SpotifyColors.Text, modifier = Modifier.size(28.dp)) }
         }
         Spacer(Modifier.height(12.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1892,7 +1895,7 @@ private fun LibraryScreen(
                         AsyncImage(model = pl.coverUrl.ifBlank { pl.tracks.firstOrNull()?.thumbnailUrl.orEmpty() }, contentDescription = pl.name, contentScale = ContentScale.Crop, modifier = Modifier.size(62.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.Elevated))
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text)
                             Text("${pl.kind.label} • ${pl.tracks.size} ${pluralWord(pl.tracks.size, "song", "songs")}", fontSize = 13.sp, color = SpotifyColors.Muted)
                         }
                     }
@@ -1924,15 +1927,15 @@ private fun StatsScreen(state: UiState, onBack: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Listening stats", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+                Text("Listening stats", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
             }
         }
         item { StatsGrid(state, totalMin) }
-        item { Text("Top Artists", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        item { Text("Top Artists", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text) }
         itemsIndexed(topArtists) { idx, (artist, count) ->
-            Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF1F1F1F)).padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${idx + 1}. $artist", color = Color.White, fontWeight = FontWeight.Medium)
+            Row(modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp)).padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${idx + 1}. $artist", color = SpotifyColors.Text, fontWeight = FontWeight.Medium)
                 Text("$count ${pluralWord(count, "play", "plays")}", color = SpotifyColors.Muted, fontSize = 12.sp)
             }
         }
@@ -2163,15 +2166,15 @@ private fun MessagesScreen(state: UiState, onBack: () -> Unit, onSend: (String) 
     var draft by remember { mutableStateOf("") }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
-            Text("Messages", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text) }
+            Text("Messages", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = draft, onValueChange = { draft = it }, singleLine = true,
                 placeholder = { Text("Write a note or invite code...", color = SpotifyColors.Muted) },
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Border, focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SpotifyColors.Green, unfocusedBorderColor = SpotifyColors.Border, focusedTextColor = SpotifyColors.Text, unfocusedTextColor = SpotifyColors.Text),
                 modifier = Modifier.weight(1f),
             )
             Button(
@@ -2182,10 +2185,10 @@ private fun MessagesScreen(state: UiState, onBack: () -> Unit, onSend: (String) 
         Spacer(Modifier.height(14.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(state.messages) { m ->
-                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1F1F1F)).padding(14.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp)).padding(14.dp)) {
                     Text(m.from, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green)
                     Spacer(Modifier.height(3.dp))
-                    Text(m.text, fontSize = 14.sp, color = Color.White)
+                    Text(m.text, fontSize = 14.sp, color = SpotifyColors.Text)
                 }
             }
         }
@@ -2207,6 +2210,7 @@ private fun ProfileDrawerOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(40f)
             .background(Color.Black.copy(alpha = 0.65f))
             .clickable(onClick = onDismiss)
             .pointerInput(Unit) {
@@ -2269,7 +2273,7 @@ private fun CreateSheetOverlay(
     onImportPlaylist: () -> Unit,
     onPick: (PlaylistKind) -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)).clickable(onClick = onDismiss)) {
+    Box(modifier = Modifier.fillMaxSize().zIndex(40f).background(Color.Black.copy(alpha = 0.65f)).clickable(onClick = onDismiss)) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -2296,11 +2300,11 @@ private fun CreateOptionRow(icon: ImageVector, title: String, subtitle: String, 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF2F2F2F)), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = Color.White)
+        Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(SpotifyColors.ElevatedSoft), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = SpotifyColors.Text)
         }
         Column {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
             Text(subtitle, fontSize = 12.5.sp, color = SpotifyColors.Muted)
         }
     }
@@ -2314,7 +2318,7 @@ private fun LibraryPinRow(title: String, subtitle: String, brush: Brush, icon: I
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, fontSize = 13.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -2605,7 +2609,7 @@ private fun SettingsScreen(
 private fun SettingToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SpotifyColors.Text)
             Text(subtitle, fontSize = 12.5.sp, color = SpotifyColors.Muted)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange, colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SpotifyColors.Green))
@@ -2637,20 +2641,20 @@ private fun SpotifyMiniPlayer(
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!track.isLiveRadio) {
                 IconButton(onClick = onLike, modifier = Modifier.size(34.dp)) {
-                    Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else Color.White, modifier = Modifier.size(21.dp))
+                    Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else SpotifyColors.Text, modifier = Modifier.size(21.dp))
                 }
             }
             IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
-                if (isBuffering) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                else Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(28.dp))
+                if (isBuffering) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyColors.Text)
+                else Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play", tint = SpotifyColors.Text, modifier = Modifier.size(28.dp))
             }
         }
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 5.dp).height(2.5.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.2f))) {
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 5.dp).height(2.5.dp).clip(RoundedCornerShape(50)).background(SpotifyColors.Text.copy(alpha = 0.18f))) {
             Box(modifier = Modifier.fillMaxWidth(progress).height(2.5.dp).background(SpotifyColors.BrandBrush))
         }
     }
@@ -2683,9 +2687,9 @@ private fun SpotifyBottomNav(activeTab: AppTab, onSelect: (AppTab) -> Unit) {
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(icon, contentDescription = tab.label, tint = if (selected) Color.White else SpotifyColors.Muted, modifier = Modifier.size(21.dp))
+                Icon(icon, contentDescription = tab.label, tint = if (selected) SpotifyColors.Text else SpotifyColors.Muted, modifier = Modifier.size(21.dp))
                 Spacer(Modifier.height(1.dp))
-                Text(tab.label, fontSize = 9.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) Color.White else SpotifyColors.Muted, maxLines = 1)
+                Text(tab.label, fontSize = 9.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) SpotifyColors.Text else SpotifyColors.Muted, maxLines = 1)
             }
         }
     }
@@ -2715,6 +2719,7 @@ private fun NowPlayingScreen(
     val offline = state.offline.any { it.id == track.id }
     val downloading = state.downloadingIds.contains(track.id)
     val isDark = !state.settings.lightMode
+    val solidBase = if (isDark) Color(0xFF070709) else Color(0xFFF8FAFC)
     val surfaceBg = if (isDark) {
         Brush.verticalGradient(listOf(SpotifyColors.current.accent.copy(alpha = 0.24f), Color(0xFF0A0A0C), Color(0xFF050507)))
     } else {
@@ -2731,7 +2736,13 @@ private fun NowPlayingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(50f)
+            .background(solidBase)
             .background(surfaceBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 22.dp, vertical = 10.dp),
@@ -2963,8 +2974,8 @@ private fun TextInputDialog(title: String, initial: String = "", placeholder: St
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = SpotifyColors.Green,
                     unfocusedBorderColor = SpotifyColors.Muted,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
+                    focusedTextColor = SpotifyColors.Text,
+                    unfocusedTextColor = SpotifyColors.Text,
                 ),
             )
         },
@@ -3002,8 +3013,8 @@ private fun ImportPlaylistDialog(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SpotifyColors.Green,
                         unfocusedBorderColor = SpotifyColors.Muted,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        focusedTextColor = SpotifyColors.Text,
+                        unfocusedTextColor = SpotifyColors.Text,
                     ),
                 )
                 if (importing) {
@@ -3042,11 +3053,11 @@ private fun AddToPlaylistDialog(playlists: List<Playlist>, onDismiss: () -> Unit
                 if (playlists.isEmpty()) Text("No playlists yet.", color = SpotifyColors.Muted, fontSize = 13.sp)
                 else playlists.forEach { pl ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818))
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SpotifyColors.ElevatedSoft)
                             .clickable { onPick(pl.id) }.padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(pl.name, color = Color.White, fontWeight = FontWeight.Medium)
+                        Text(pl.name, color = SpotifyColors.Text, fontWeight = FontWeight.Medium)
                         Text(pl.tracks.size.toString(), color = SpotifyColors.Muted, fontSize = 12.sp)
                     }
                 }
@@ -3089,8 +3100,8 @@ private fun AddSongsDialog(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SpotifyColors.Green,
                         unfocusedBorderColor = SpotifyColors.Muted,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        focusedTextColor = SpotifyColors.Text,
+                        unfocusedTextColor = SpotifyColors.Text,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -3110,7 +3121,7 @@ private fun AddSongsDialog(
                     items(suggestions, key = { it.id }) { track ->
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF181818)).padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                .background(SpotifyColors.ElevatedSoft).padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AsyncImage(
@@ -3121,7 +3132,7 @@ private fun AddSongsDialog(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(track.title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.title, color = SpotifyColors.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(track.artist, color = SpotifyColors.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(onClick = { onAdd(track) }) {
@@ -3148,10 +3159,10 @@ private fun SleepTimerDialog(onDismiss: () -> Unit, onPick: (Int) -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 options.forEach { mins ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818))
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SpotifyColors.ElevatedSoft)
                             .clickable { onPick(mins) }.padding(12.dp),
                     ) {
-                        Text(if (mins == 0) "Turn off timer" else "$mins minutes", color = Color.White)
+                        Text(if (mins == 0) "Turn off timer" else "$mins minutes", color = SpotifyColors.Text)
                     }
                 }
             }
@@ -3182,7 +3193,7 @@ private fun FrostedDialog(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(title, color = SpotifyColors.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 content()
                 Row(
                     modifier = Modifier.fillMaxWidth(),

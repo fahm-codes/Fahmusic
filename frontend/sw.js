@@ -1,4 +1,4 @@
-const CACHE_NAME = "fahmusic-shell-v19";
+const CACHE_NAME = "fahmusic-shell-v20";
 const SHELL_ASSETS = [
   "/", "/index.html", "/styles.css", "/app.js", "/manifest.json",
   "/logo-mark.png", "/logo.png",

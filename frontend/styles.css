@@ -497,13 +497,14 @@ button { background: none; border: none; cursor: pointer; }
 /* Settings & Glass Cards */
 .settings-section, .update-card, .stat-box {
   background: var(--glass);
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
   border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-spec), 0 10px 26px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--glass-spec), 0 8px 22px rgba(0, 0, 0, 0.22);
   border-radius: 20px;
   padding: 15px;
   margin-bottom: 12px;
+  contain: layout style;
 }
 .settings-section h3 { font-size: 0.98rem; margin-bottom: 10px; }
 .toggle-row {
@@ -775,26 +776,42 @@ button { background: none; border: none; cursor: pointer; }
   padding: 16px;
 }
 .modal-backdrop[hidden] { display: none; }
-.sheet-backdrop { padding: 0; }
+.sheet-backdrop {
+  padding: 0;
+  z-index: 120;
+  background: #070709;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-mode="light"] .sheet-backdrop {
+  background: #f8fafc;
+}
+body.np-open .content-scroll { overflow: hidden; }
 
 .now-playing-sheet {
   width: 100%;
   height: 100dvh;
   max-width: 520px;
-  background:
-    radial-gradient(circle at 22% 14%, rgba(var(--accent-rgb), 0.30), transparent 52%),
-    radial-gradient(circle at 82% 36%, rgba(var(--accent2-rgb), 0.18), transparent 54%),
+  position: relative;
+  z-index: 121;
+  background-color: #070709;
+  background-image:
+    radial-gradient(circle at 22% 14%, rgba(var(--accent-rgb), 0.28), transparent 52%),
+    radial-gradient(circle at 82% 36%, rgba(var(--accent2-rgb), 0.16), transparent 54%),
     linear-gradient(180deg, #101014 0%, #050507 100%);
   color: #f8fafc;
   padding: 14px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 :root[data-mode="light"] .now-playing-sheet {
-  background:
-    radial-gradient(circle at 22% 12%, rgba(var(--accent-rgb), 0.22), transparent 52%),
-    radial-gradient(circle at 82% 36%, rgba(var(--accent2-rgb), 0.14), transparent 54%),
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(circle at 22% 12%, rgba(var(--accent-rgb), 0.20), transparent 52%),
+    radial-gradient(circle at 82% 36%, rgba(var(--accent2-rgb), 0.12), transparent 54%),
     linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
   color: #0f172a;
 }
@@ -1147,6 +1164,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 :root[data-mode="light"] .dialog-item { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.10); color: #0f172a; }
 :root[data-mode="light"] .drawer-icon { color: #1e293b; }
+:root[data-mode="light"] .page-title { text-shadow: none; }
 :root[data-mode="light"] .drawer-item:hover { background: rgba(15, 23, 42, 0.06); }
 
 /* Highlighted Wrapped Pill (soft vibrant gradient + dark text) */

@@ -42,7 +42,7 @@ HOME_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TTL_SECONDS = 1800
 HOME_TTL_SECONDS = 6 * 3600
 
-app = FastAPI(title="Fahmusic API", version="1.1.4")
+app = FastAPI(title="Fahmusic API", version="1.1.5")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -390,7 +390,7 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Fahmusic",
-        "version": "1.1.4",
+        "version": "1.1.5",
         "yt_dlp": yt_dlp.version.__version__,
         "youtube_api_enabled": bool(os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()),
     }
@@ -514,7 +514,7 @@ async def home(
 
     sections = await asyncio.gather(*(load_section(t, q) for t, q in all_defs))
     payload = {
-        "version": "1.1.4",
+        "version": "1.1.5",
         "region": reg,
         "radio_mode": "auto",
         "sections": [s for s in sections if s["tracks"]],
