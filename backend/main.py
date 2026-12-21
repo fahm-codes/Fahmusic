@@ -42,7 +42,7 @@ HOME_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TTL_SECONDS = 1800
 HOME_TTL_SECONDS = 6 * 3600
 
-app = FastAPI(title="Fahmusic API", version="1.1.5")
+app = FastAPI(title="Fahmusic API", version="1.1.6")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -80,6 +80,10 @@ HOME_SECTIONS = [
     ("Pakistani & Coke Studio", "Jhol Coke Studio official audio"),
     ("Hindi Romance & OSTs", "Khat Navjot Ahuja official audio"),
     ("Global Pop & Crossover", "The Weeknd official audio"),
+    ("Late Night Lo-Fi & Chill", "chill lo-fi beats study music"),
+    ("90s & 2000s Classics", "classic bangla hindi pop hits"),
+    ("Soulful & Melodic", "Anuv Jain Prateek Kuhad official audio"),
+    ("Hip-Hop & R&B Hits", "top global hip hop r&b songs"),
 ]
 
 WRAPPED_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -212,8 +216,356 @@ def _search_youtube_data_api_sync(query: str, limit: int, region: str) -> list[d
         return [c for c in candidates if _is_valid_single_music_track(c)][:limit]
 
 
+# ---------- SimpMusic-style YouTube Music InnerTube client ----------
+YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
+YTM_WEB_VERSION = "1.20250115.01.00"
+YTM_IOS_VERSION = "20.03.02"
+YTM_FILTER_PARAMS = {
+    "SONGS": "EgWKAQIIAWoKEAkQBRAKEAMQBA==",
+    "ALBUMS": "EgWKAQIYAWoKEAkQBRAKEAMQBA==",
+    "ARTISTS": "EgWKAQIgAWoKEAkQBRAKEAMQBA==",
+}
+CLOCK_RE = re.compile(r"^\d{1,2}(:\d{2}){1,2}$")
+
+
+def _ytm_context(region: str = "GLOBAL", ios_player: bool = False) -> dict[str, Any]:
+    gl = "US" if not region or region == "GLOBAL" else region.upper()
+    client: dict[str, Any] = {
+        "clientName": "IOS" if ios_player else "WEB_REMIX",
+        "clientVersion": YTM_IOS_VERSION if ios_player else YTM_WEB_VERSION,
+        "hl": "en",
+        "gl": gl,
+    }
+    if ios_player:
+        client.update({
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.2.0.22C152",
+        })
+    return {"client": client}
+
+
+def _ytm_post(endpoint: str, payload: dict[str, Any], ios_player: bool = False) -> dict[str, Any] | None:
+    headers = {
+        "User-Agent": (
+            f"com.google.ios.youtube/{YTM_IOS_VERSION} (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X)"
+            if ios_player
+            else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Origin": "https://music.youtube.com",
+        "Referer": "https://music.youtube.com/",
+        "X-YouTube-Client-Name": "5" if ios_player else "67",
+        "X-YouTube-Client-Version": YTM_IOS_VERSION if ios_player else YTM_WEB_VERSION,
+    }
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            r = client.post(f"{YTM_API_BASE}/{endpoint}?prettyPrint=false", json=payload, headers=headers)
+            if r.status_code != 200:
+                return None
+            return r.json()
+    except Exception:
+        return None
+
+
+def _collect_key(node: Any, key: str, out: list[dict[str, Any]]) -> None:
+    if isinstance(node, dict):
+        val = node.get(key)
+        if isinstance(val, dict):
+            out.append(val)
+        for v in node.values():
+            _collect_key(v, key, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_key(item, key, out)
+
+
+def _runs_text(obj: dict[str, Any] | None) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    if isinstance(obj.get("simpleText"), str):
+        return obj["simpleText"].strip()
+    runs = obj.get("runs") or []
+    return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+
+
+def _best_ytm_thumb(container: dict[str, Any] | None, vid: str = "") -> str:
+    if isinstance(container, dict):
+        thumbs = (
+            ((container.get("musicThumbnailRenderer") or {}).get("thumbnail") or {}).get("thumbnails")
+            or container.get("thumbnails")
+            or []
+        )
+        urls = [str(t.get("url") or "") for t in thumbs if isinstance(t, dict) and t.get("url")]
+        if urls:
+            return urls[-1]
+    return _thumbnail_for(vid) if vid else ""
+
+
+def _parse_clock_seconds(raw: str) -> int:
+    if not raw or not CLOCK_RE.match(raw.strip()):
+        return 0
+    parts = [int(p) for p in raw.strip().split(":")]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return 0
+
+
+def _parse_ytm_responsive_track(renderer: dict[str, Any]) -> dict[str, Any] | None:
+    vid = (
+        (renderer.get("playlistItemData") or {}).get("videoId")
+        or (
+            (
+                ((renderer.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
+                .get("content", {})
+                .get("musicPlayButtonRenderer", {})
+                .get("playNavigationEndpoint", {})
+                .get("watchEndpoint", {})
+            ).get("videoId")
+        )
+    )
+    if not vid or not VIDEO_ID_RE.match(str(vid)):
+        return None
+    flex = renderer.get("flexColumns") or []
+    if not flex:
+        return None
+    title = _runs_text(((flex[0].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text")))
+    if not title:
+        return None
+    runs = (
+        ((flex[1].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text") or {}).get("runs")
+        if len(flex) > 1
+        else []
+    ) or []
+    parts = [
+        str(r.get("text") or "").strip()
+        for r in runs
+        if isinstance(r, dict) and str(r.get("text") or "").strip() not in ("", "•", "·", ",")
+    ]
+    dur_text = next((p for p in reversed(parts) if CLOCK_RE.match(p)), "")
+    clean_parts = [
+        p for p in parts
+        if not CLOCK_RE.match(p)
+        and p.lower() not in ("song", "video", "single")
+        and not p.lower().endswith(("plays", "views"))
+    ]
+    artist = re.sub(r"\s*-\s*Topic$", "", clean_parts[0] if clean_parts else "Unknown Artist", flags=re.IGNORECASE).strip()
+    return {
+        "id": str(vid),
+        "title": title,
+        "artist": artist or "Unknown Artist",
+        "duration": _parse_clock_seconds(dur_text),
+        "thumbnail": _best_ytm_thumb(renderer.get("thumbnail"), str(vid)),
+    }
+
+
+def _parse_ytm_panel_track(renderer: dict[str, Any]) -> dict[str, Any] | None:
+    vid = renderer.get("videoId")
+    if not vid or not VIDEO_ID_RE.match(str(vid)):
+        return None
+    title = _runs_text(renderer.get("title"))
+    if not title:
+        return None
+    artist_raw = _runs_text(renderer.get("shortBylineText")).split(" • ")[0]
+    artist = re.sub(r"\s*-\s*Topic$", "", artist_raw, flags=re.IGNORECASE).strip() or "Unknown Artist"
+    return {
+        "id": str(vid),
+        "title": title,
+        "artist": artist,
+        "duration": _parse_clock_seconds(_runs_text(renderer.get("lengthText"))),
+        "thumbnail": _best_ytm_thumb(renderer.get("thumbnail"), str(vid)),
+    }
+
+
+def _ytmusic_search_sync(
+    query: str,
+    limit: int,
+    region: str = "GLOBAL",
+    filter_type: str = "SONGS",
+) -> list[dict[str, Any]]:
+    params = YTM_FILTER_PARAMS.get(filter_type.upper(), YTM_FILTER_PARAMS["SONGS"])
+    root = _ytm_post("search", {"context": _ytm_context(region), "query": query, "params": params})
+    if not root:
+        return []
+    renderers: list[dict[str, Any]] = []
+    _collect_key(root, "musicResponsiveListItemRenderer", renderers)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for r in renderers:
+        if filter_type.upper() == "ARTISTS":
+            bid = ((r.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
+            flex = r.get("flexColumns") or []
+            name = _runs_text(((flex[0].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text"))) if flex else ""
+            if bid and str(bid).startswith("UC") and name and bid not in seen:
+                seen.add(bid)
+                out.append({"browseId": bid, "name": name, "thumbnail": _best_ytm_thumb(r.get("thumbnail"))})
+        else:
+            item = _parse_ytm_responsive_track(r)
+            if item and item["id"] not in seen and _is_valid_single_music_track(item):
+                seen.add(item["id"])
+                out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _ytmusic_browse_artist_sync(browse_id: str, region: str = "GLOBAL") -> dict[str, Any] | None:
+    if not browse_id:
+        return None
+    root = _ytm_post("browse", {"context": _ytm_context(region), "browseId": browse_id})
+    if not root:
+        return None
+    hdr = (root.get("header") or {}).get("musicImmersiveHeaderRenderer") or (root.get("header") or {}).get("musicVisualHeaderRenderer") or {}
+    name = _runs_text(hdr.get("title"))
+    thumb = _best_ytm_thumb(hdr.get("thumbnail"))
+
+    top_songs: list[dict[str, Any]] = []
+    albums: list[dict[str, Any]] = []
+    singles: list[dict[str, Any]] = []
+
+    shelves: list[dict[str, Any]] = []
+    _collect_key(root, "musicShelfRenderer", shelves)
+    for sh in shelves:
+        rows: list[dict[str, Any]] = []
+        _collect_key(sh, "musicResponsiveListItemRenderer", rows)
+        for row in rows:
+            item = _parse_ytm_responsive_track(row)
+            if item:
+                top_songs.append(item)
+
+    carousels: list[dict[str, Any]] = []
+    _collect_key(root, "musicCarouselShelfRenderer", carousels)
+    for c in carousels:
+        ctitle = _runs_text(((c.get("header") or {}).get("musicCarouselShelfBasicHeaderRenderer") or {}).get("title")).lower()
+        cards: list[dict[str, Any]] = []
+        _collect_key(c, "musicTwoRowItemRenderer", cards)
+        parsed = []
+        for card in cards:
+            nav = card.get("navigationEndpoint") or {}
+            vid = (nav.get("watchEndpoint") or {}).get("videoId")
+            bid = (nav.get("browseEndpoint") or {}).get("browseId")
+            tid = vid or bid
+            ttitle = _runs_text(card.get("title"))
+            if tid and ttitle:
+                parsed.append({
+                    "id": tid,
+                    "title": ttitle,
+                    "artist": name or _runs_text(card.get("subtitle")),
+                    "duration": 0,
+                    "thumbnail": _best_ytm_thumb(card.get("thumbnailRenderer"), str(vid or "")),
+                })
+        if "album" in ctitle:
+            albums.extend(parsed)
+        elif "single" in ctitle or "ep" in ctitle:
+            singles.extend(parsed)
+        elif "song" in ctitle:
+            top_songs.extend([p for p in parsed if VIDEO_ID_RE.match(p["id"])])
+
+    return {
+        "browseId": browse_id,
+        "name": name or "Artist",
+        "thumbnail": thumb,
+        "top_songs": list({t["id"]: t for t in top_songs}.values()),
+        "albums": list({t["id"]: t for t in albums}.values()),
+        "singles": list({t["id"]: t for t in singles}.values()),
+    }
+
+
+def _ytmusic_next_sync(
+    video_id: str,
+    limit: int = 18,
+    region: str = "GLOBAL",
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    if not video_id or not VIDEO_ID_RE.match(video_id):
+        return []
+    root = _ytm_post(
+        "next",
+        {
+            "context": _ytm_context(region),
+            "videoId": video_id,
+            "playlistId": f"RDAMVM{video_id}",
+            "isAudioOnly": True,
+            "enablePersistentPlaylistPanel": True,
+        },
+    )
+    if not root:
+        return []
+    panels: list[dict[str, Any]] = []
+    _collect_key(root, "playlistPanelVideoRenderer", panels)
+    excluded = set(exclude_ids or ())
+    excluded.add(video_id)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in panels:
+        item = _parse_ytm_panel_track(p)
+        if not item or item["id"] in excluded or item["id"] in seen:
+            continue
+        if not _is_valid_single_music_track(item):
+            continue
+        seen.add(item["id"])
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[str, Any] | None:
+    root = _ytm_post(
+        "player",
+        {
+            "context": _ytm_context(region, ios_player=True),
+            "videoId": video_id,
+            "contentCheckOk": True,
+            "racyCheckOk": True,
+        },
+        ios_player=True,
+    )
+    if not root:
+        return None
+    status = (root.get("playabilityStatus") or {}).get("status")
+    if status and str(status).upper() != "OK":
+        return None
+    formats = [
+        f for f in ((root.get("streamingData") or {}).get("adaptiveFormats") or [])
+        if isinstance(f, dict) and str(f.get("mimeType") or "").startswith("audio/") and f.get("url")
+    ]
+    if not formats:
+        return None
+    formats.sort(
+        key=lambda f: (
+            3 if "audio/mp4" in str(f.get("mimeType") or "").lower()
+            else 2 if "webm" in str(f.get("mimeType") or "").lower()
+            else 1,
+            int(f.get("bitrate") or 0),
+        ),
+        reverse=True,
+    )
+    best = formats[0]
+    raw_mime = str(best.get("mimeType") or "audio/mp4").split(";")[0].strip()
+    ext = "webm" if "webm" in raw_mime else "mp3" if "mpeg" in raw_mime else "m4a"
+    details = root.get("videoDetails") or {}
+    return {
+        "id": video_id,
+        "title": str(details.get("title") or video_id),
+        "artist": re.sub(r"\s*-\s*Topic$", "", str(details.get("author") or "Unknown Artist"), flags=re.IGNORECASE).strip(),
+        "duration": int(details.get("lengthSeconds") or 0),
+        "thumbnail": _best_ytm_thumb(details.get("thumbnail"), video_id),
+        "stream_url": str(best["url"]),
+        "ext": ext,
+        "content_type": raw_mime,
+        "headers": {"User-Agent": f"com.google.ios.youtube/{YTM_IOS_VERSION} (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X)"},
+    }
+
+
 def _search_sync(query: str, limit: int, region: str = "GLOBAL", music_only: bool = True) -> list[dict[str, Any]]:
     if music_only:
+        # 1. Primary: YouTube Music InnerTube SONGS filter (no API key needed)
+        ytm_hits = _ytmusic_search_sync(query, limit, region, "SONGS")
+        if ytm_hits:
+            return ytm_hits
+        # 2. Secondary (optional): YouTube Data API v3
         api_hits = _search_youtube_data_api_sync(query, limit, region)
         if api_hits:
             return api_hits
@@ -273,18 +625,24 @@ def _radio_sync(
             if len(results) >= limit:
                 return
 
-    # 1. Prefer YouTube Data API v3 (type=video, videoCategoryId=10) when configured
-    seed_query = (
-        f"{artist} similar artists official audio" if mode == "artist" and artist
-        else f"{fallback_query} {artist} similar song official audio".strip()
-        if (fallback_query or artist)
-        else REGIONAL_TRENDING.get(region, REGIONAL_TRENDING["GLOBAL"])[1]
-    )
-    api_hits = _search_youtube_data_api_sync(seed_query, limit + 8, region)
-    if api_hits:
-        add_items(api_hits)
+    # 1. For Artist Radio, resolve official YT Music `browseId` -> Top Songs first
+    if mode == "artist" and artist:
+        found_artists = _ytmusic_search_sync(artist, 1, region, "ARTISTS")
+        if found_artists:
+            disc = _ytmusic_browse_artist_sync(found_artists[0]["browseId"], region)
+            if disc and disc.get("top_songs"):
+                add_items(disc["top_songs"])
 
-    # 2. For Song Radio, also expand YouTube RD mix playlist via yt-dlp
+    # 2. Primary: YouTube Music InnerTube `next` endpoint seeded by official videoId (`RDAMVM{id}`)
+    next_seed = video_id if (video_id and VIDEO_ID_RE.match(video_id)) else (results[0]["id"] if results else "")
+    if len(results) < limit and next_seed:
+        add_items(_ytmusic_next_sync(next_seed, limit + 10, region, excluded))
+    # 2b. Second-hop seed expansion so Radio & Up Next stay deeply populated (30-40 tracks)
+    if len(results) < limit and len(results) >= 3:
+        hop_seed = results[min(2, len(results) - 1)]["id"]
+        add_items(_ytmusic_next_sync(hop_seed, limit + 10, region, excluded | seen))
+
+    # 3. Secondary fallback: yt-dlp RD mix playlist
     if len(results) < limit and mode != "artist" and video_id and VIDEO_ID_RE.match(video_id):
         opts = {
             "quiet": True,
@@ -318,7 +676,7 @@ def _radio_sync(
     return results[:limit]
 
 
-def _resolve_stream_sync(video_id: str) -> dict[str, Any]:
+def _resolve_stream_ydl_sync(video_id: str) -> dict[str, Any]:
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -359,13 +717,24 @@ def _resolve_stream_sync(video_id: str) -> dict[str, Any]:
     }
 
 
-async def _get_stream_info(video_id: str, force_refresh: bool = False) -> dict[str, Any]:
+def _resolve_stream_sync(video_id: str, prefer_ydl: bool = False) -> dict[str, Any]:
+    # 1. Primary: direct audio-only stream via YouTube Music InnerTube `player`
+    if not prefer_ydl:
+        ytm_stream = _ytmusic_player_stream_sync(video_id)
+        if ytm_stream:
+            return ytm_stream
+
+    # 2. Fallback: yt-dlp extraction
+    return _resolve_stream_ydl_sync(video_id)
+
+
+async def _get_stream_info(video_id: str, force_refresh: bool = False, prefer_ydl: bool = False) -> dict[str, Any]:
     now = time.time()
     cached = STREAM_CACHE.get(video_id)
-    if cached and not force_refresh and cached[0] > now:
+    if cached and not force_refresh and not prefer_ydl and cached[0] > now:
         return cached[1]
     try:
-        info = await asyncio.to_thread(_resolve_stream_sync, video_id)
+        info = await asyncio.to_thread(_resolve_stream_sync, video_id, prefer_ydl)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"গানটি লোড করা যায়নি: {exc}") from exc
     STREAM_CACHE[video_id] = (now + STREAM_TTL_SECONDS, info)
@@ -390,7 +759,7 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Fahmusic",
-        "version": "1.1.5",
+        "version": "1.1.6",
         "yt_dlp": yt_dlp.version.__version__,
         "youtube_api_enabled": bool(os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()),
     }
@@ -507,14 +876,14 @@ async def home(
 
     async def load_section(label: str, query: str) -> dict[str, Any]:
         try:
-            tracks = await asyncio.to_thread(_search_sync, query, 10, reg, True)
+            tracks = await asyncio.to_thread(_search_sync, query, 20, reg, True)
         except Exception:
             tracks = []
         return {"title": label, "query": query, "tracks": tracks}
 
     sections = await asyncio.gather(*(load_section(t, q) for t, q in all_defs))
     payload = {
-        "version": "1.1.5",
+        "version": "1.1.6",
         "region": reg,
         "radio_mode": "auto",
         "sections": [s for s in sections if s["tracks"]],
@@ -527,7 +896,7 @@ async def home(
 @app.get("/api/search")
 async def search(
     q: str = Query(..., min_length=1, max_length=150),
-    limit: int = Query(15, ge=1, le=30),
+    limit: int = Query(30, ge=1, le=50),
     region: str = Query("GLOBAL", max_length=10),
     music_only: bool = Query(True),
 ) -> dict[str, Any]:
@@ -541,6 +910,62 @@ async def search(
     return {"query": q.strip(), "region": reg, "music_only": music_only, "tracks": tracks}
 
 
+@app.get("/api/artist")
+async def artist_lookup(
+    name: str = Query(..., min_length=1, max_length=150),
+    region: str = Query("GLOBAL", max_length=10),
+) -> dict[str, Any]:
+    reg = region.strip().upper() if region.strip().upper() in REGIONAL_TRENDING else "GLOBAL"
+    clean_name = name.strip()
+
+    def load_full() -> dict[str, Any] | None:
+        matches = _ytmusic_search_sync(clean_name, 1, reg, "ARTISTS")
+        disc = _ytmusic_browse_artist_sync(matches[0]["browseId"], reg) if matches else None
+        all_songs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for t in (disc.get("top_songs") if disc else []) or []:
+            if t["id"] not in seen:
+                seen.add(t["id"])
+                all_songs.append(t)
+        # Supplement with InnerTube SONGS search so the user sees all official artist tracks
+        extra = _ytmusic_search_sync(clean_name, 50, reg, "SONGS")
+        target = ((disc or {}).get("name") or clean_name).lower()
+        for t in extra:
+            if t["id"] in seen:
+                continue
+            if target in t.get("artist", "").lower() or not all_songs:
+                seen.add(t["id"])
+                all_songs.append(t)
+        if not disc and not all_songs:
+            return None
+        return {
+            "browseId": (disc or {}).get("browseId", ""),
+            "name": (disc or {}).get("name", clean_name),
+            "thumbnail": (disc or {}).get("thumbnail") or (all_songs[0]["thumbnail"] if all_songs else ""),
+            "top_songs": (disc or {}).get("top_songs", all_songs[:10]),
+            "all_songs": all_songs,
+            "albums": (disc or {}).get("albums", []),
+            "singles": (disc or {}).get("singles", []),
+        }
+
+    result = await asyncio.to_thread(load_full)
+    if not result:
+        raise HTTPException(status_code=404, detail="Artist not found.")
+    return result
+
+
+@app.get("/api/artist/{browse_id}")
+async def artist_browse(
+    browse_id: str,
+    region: str = Query("GLOBAL", max_length=10),
+) -> dict[str, Any]:
+    reg = region.strip().upper() if region.strip().upper() in REGIONAL_TRENDING else "GLOBAL"
+    disc = await asyncio.to_thread(_ytmusic_browse_artist_sync, browse_id.strip(), reg)
+    if not disc:
+        raise HTTPException(status_code=404, detail="Artist discography not found.")
+    return disc
+
+
 @app.get("/api/radio/auto")
 async def radio_auto(
     seed_id: str = Query("", max_length=20),
@@ -548,7 +973,7 @@ async def radio_auto(
     artist: str = Query("", max_length=150),
     mode: str = Query("song", max_length=20),
     region: str = Query("GLOBAL", max_length=10),
-    limit: int = Query(18, ge=1, le=30),
+    limit: int = Query(35, ge=1, le=50),
     exclude: str = Query("", max_length=1200),
 ) -> dict[str, Any]:
     reg = region.strip().upper()
@@ -582,7 +1007,7 @@ async def radio_auto(
 @app.get("/api/radio/{video_id}")
 async def radio(
     video_id: str,
-    limit: int = Query(20, ge=1, le=30),
+    limit: int = Query(35, ge=1, le=50),
     q: str = Query("", max_length=150),
     artist: str = Query("", max_length=150),
     mode: str = Query("song", max_length=20),
@@ -654,25 +1079,37 @@ async def _proxy_audio(
 ) -> StreamingResponse:
     info = await _get_stream_info(video_id)
 
-    async def open_upstream(stream_info: dict[str, Any]) -> tuple[httpx.AsyncClient, httpx.Response]:
+    async def open_upstream(stream_info: dict[str, Any], range_override: str | None = None) -> tuple[httpx.AsyncClient, httpx.Response]:
         headers = {}
         for k, v in (stream_info.get("headers") or {}).items():
             if k.lower() in ("user-agent", "accept", "accept-language", "referer"):
                 headers[k] = v
         range_header = request.headers.get("range")
-        if range_header and download_title is None:
-            headers["Range"] = range_header
+        # InnerTube IOS audio URLs reject requests without a Range header (403 Forbidden).
+        headers["Range"] = range_override or (range_header if (range_header and download_title is None) else "bytes=0-")
         client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
         req = client.build_request("GET", stream_info["stream_url"], headers=headers)
         resp = await client.send(req, stream=True)
         return client, resp
 
+    client_sent_range = bool(request.headers.get("range")) and download_title is None
+    chunk_mode = False
+    chunk_size = 512 * 1024  # 512 KB bounded chunks bypass Google CDN 403 on open-ended bytes=0-
+
     client, resp = await open_upstream(info)
     if resp.status_code in (403, 404, 410):
         await resp.aclose()
         await client.aclose()
-        info = await _get_stream_info(video_id, force_refresh=True)
+        info = await _get_stream_info(video_id, force_refresh=True, prefer_ydl=True)
         client, resp = await open_upstream(info)
+
+    # Bounded-range fallback when both open-ended bytes=0- and yt-dlp hit 403 on certain tracks (e.g. ricvj03PHSU)
+    if resp.status_code in (403, 404, 410) and not client_sent_range:
+        await resp.aclose()
+        await client.aclose()
+        info = await _get_stream_info(video_id, force_refresh=True, prefer_ydl=False)
+        client, resp = await open_upstream(info, range_override=f"bytes=0-{chunk_size - 1}")
+        chunk_mode = resp.status_code == 206
 
     if resp.status_code >= 400:
         status = resp.status_code
@@ -684,10 +1121,21 @@ async def _proxy_audio(
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
     }
-    for header in ("content-length", "content-range"):
-        val = resp.headers.get(header)
-        if val:
-            response_headers[header.title()] = val
+    total_size: int | None = None
+    content_range = resp.headers.get("content-range") or ""
+    if "/" in content_range:
+        tail = content_range.rsplit("/", 1)[-1].strip()
+        if tail.isdigit():
+            total_size = int(tail)
+
+    if chunk_mode and total_size is not None:
+        response_headers["Content-Length"] = str(total_size)
+    else:
+        for header in ("content-length", "content-range"):
+            val = resp.headers.get(header)
+            if val and (client_sent_range or header != "content-range"):
+                response_headers[header.title()] = val
+    out_status = resp.status_code if client_sent_range else 200
 
     if download_title is not None:
         filename = _safe_filename(download_title or info["title"], info["ext"])
@@ -697,17 +1145,49 @@ async def _proxy_audio(
             f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
         )
 
+    base_headers = {
+        k: v for k, v in (info.get("headers") or {}).items()
+        if k.lower() in ("user-agent", "accept", "accept-language", "referer")
+    }
+    stream_url = info["stream_url"]
+
     async def body_iter():
+        nonlocal client, resp
         try:
+            if not chunk_mode or total_size is None:
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    yield chunk
+                return
+
+            # Yield first already-open bounded chunk, then fetch remaining bounded ranges seamlessly.
+            sent = 0
             async for chunk in resp.aiter_bytes(chunk_size=65536):
+                sent += len(chunk)
                 yield chunk
-        finally:
             await resp.aclose()
+
+            while sent < total_size:
+                end = min(sent + chunk_size - 1, total_size - 1)
+                hdrs = {**base_headers, "Range": f"bytes={sent}-{end}"}
+                req = client.build_request("GET", stream_url, headers=hdrs)
+                next_resp = await client.send(req, stream=True)
+                if next_resp.status_code >= 400:
+                    await next_resp.aclose()
+                    break
+                async for chunk in next_resp.aiter_bytes(chunk_size=65536):
+                    sent += len(chunk)
+                    yield chunk
+                await next_resp.aclose()
+        finally:
+            try:
+                await resp.aclose()
+            except Exception:
+                pass
             await client.aclose()
 
     return StreamingResponse(
         body_iter(),
-        status_code=resp.status_code,
+        status_code=out_status,
         media_type=info["content_type"],
         headers=response_headers,
     )

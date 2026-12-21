@@ -1167,6 +1167,13 @@ input[type="range"]::-webkit-slider-thumb {
 :root[data-mode="light"] .page-title { text-shadow: none; }
 :root[data-mode="light"] .drawer-item:hover { background: rgba(15, 23, 42, 0.06); }
 
+/* Artist Profile (uses existing theme tokens) */
+.artist-link { cursor: pointer; text-decoration: none; }
+.artist-link:hover { text-decoration: underline; }
+.artist-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 6px 0 18px; }
+.artist-hero-img { width: 132px; height: 132px; border-radius: 50%; object-fit: cover; box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35); }
+.artist-hero-actions { display: flex; gap: 10px; margin-top: 6px; flex-wrap: wrap; justify-content: center; }
+
 /* Highlighted Wrapped Pill (soft vibrant gradient + dark text) */
 .sp-pill.wrapped-pill {
   background: linear-gradient(120deg, #c084fc 0%, #60a5fa 38%, #4ade80 72%, #facc15 100%);

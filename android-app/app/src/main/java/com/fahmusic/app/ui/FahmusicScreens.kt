@@ -303,6 +303,16 @@ fun FahmusicRoot(vm: MainViewModel) {
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 when {
+                    state.overlayPage == OverlayPage.ARTIST -> ArtistProfileScreen(
+                        state = state,
+                        onBack = { vm.openOverlay(OverlayPage.NONE) },
+                        onPlayList = { list, idx -> vm.playFromList(list, idx) },
+                        onStartRadio = { track, mode -> vm.startSongRadio(track, mode) },
+                        onSearchRelease = { q -> vm.search(q); vm.openOverlay(OverlayPage.NONE) },
+                        onLike = { vm.toggleLike(it) },
+                        onDownload = { vm.downloadTrack(it) },
+                        onAddToPlaylist = { trackForPlaylist = it },
+                    )
                     state.overlayPage == OverlayPage.PROFILE -> ProfileSettingsScreen(
                         state = state,
                         onBack = { vm.openOverlay(OverlayPage.NONE) },
@@ -367,6 +377,7 @@ fun FahmusicRoot(vm: MainViewModel) {
                         onOpenLibraryFilter = { vm.openLibraryFilter(it) },
                         onOpenHistory = { vm.openOverlay(OverlayPage.HISTORY) },
                         onOpenPlaylist = { vm.openPlaylist(it.id) },
+                        onOpenArtist = { vm.openArtistProfile(it) },
                         onLike = { vm.toggleLike(it) },
                         onDownload = { vm.downloadTrack(it) },
                         onAddToPlaylist = { trackForPlaylist = it },
@@ -522,6 +533,7 @@ fun FahmusicRoot(vm: MainViewModel) {
                 onSleep = { showSleepDialog = true },
                 onRefreshRadio = { vm.refreshRadioQueue() },
                 onPlayFromQueue = { idx -> vm.playFromList(state.queue, idx) },
+                onOpenArtist = { vm.openArtistProfile(it) },
             )
         }
 
@@ -751,6 +763,7 @@ private fun HomeScreen(
     onOpenLibraryFilter: (LibraryFilter) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
+    onOpenArtist: (String) -> Unit,
     onLike: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -909,7 +922,7 @@ private fun HomeScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Your favorite artists", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text)
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    items(favoriteArtists) { track -> FavoriteArtistAvatar(track) }
+                                    items(favoriteArtists) { track -> FavoriteArtistAvatar(track) { onOpenArtist(track.artist) } }
                                 }
                             }
                         }
@@ -1049,6 +1062,7 @@ private fun HomeScreen(
                                                 SpotifySquareCard(
                                                     track,
                                                     typeLabel = if (section.title.equals("Jump back in", ignoreCase = true)) "Single" else null,
+                                                    onArtistClick = { onOpenArtist(track.artist) },
                                                 ) { onPlayList(section.tracks, idx) }
                                             }
                                         }
@@ -1579,7 +1593,12 @@ private fun SpotifyRadioCard(station: RadioStation, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SpotifySquareCard(track: Track, typeLabel: String? = null, onClick: () -> Unit) {
+private fun SpotifySquareCard(
+    track: Track,
+    typeLabel: String? = null,
+    onArtistClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .width(154.dp)
@@ -1594,14 +1613,21 @@ private fun SpotifySquareCard(track: Track, typeLabel: String? = null, onClick: 
         )
         typeLabel?.let { Text(it.uppercase(), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Green) }
         Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SpotifyColors.Text, maxLines = 2, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
-        Text(track.artist, fontSize = 12.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            track.artist,
+            fontSize = 12.sp,
+            color = SpotifyColors.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (onArtistClick != null) Modifier.clickable(onClick = onArtistClick) else Modifier,
+        )
     }
 }
 
 @Composable
-private fun FavoriteArtistAvatar(track: Track) {
+private fun FavoriteArtistAvatar(track: Track, onClick: (() -> Unit)? = null) {
     Column(
-        modifier = Modifier.width(84.dp),
+        modifier = Modifier.width(84.dp).let { if (onClick != null) it.clickable(onClick = onClick) else it },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1916,6 +1942,116 @@ private fun LibraryScreen(
                 onRemove = onRemoveOffline,
                 onAdd = onAddToPlaylist,
             )
+        }
+    }
+}
+
+@Composable
+private fun ArtistProfileScreen(
+    state: UiState,
+    onBack: () -> Unit,
+    onPlayList: (List<Track>, Int) -> Unit,
+    onStartRadio: (Track, RadioMode) -> Unit,
+    onSearchRelease: (String) -> Unit,
+    onLike: (Track) -> Unit,
+    onDownload: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+) {
+    val allSongs = state.artistSections.firstOrNull { it.title == "All Songs" }?.tracks.orEmpty()
+    val albums = state.artistSections.firstOrNull { it.title == "Albums" }?.tracks.orEmpty()
+    val singles = state.artistSections.firstOrNull { it.title == "Singles" }?.tracks.orEmpty()
+    val thumb = state.artistProfileThumb.ifBlank { allSongs.firstOrNull()?.thumbnailUrl.orEmpty() }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SpotifyColors.Text)
+                }
+                Text(state.artistProfileName.ifBlank { "Artist" }, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (thumb.isNotBlank()) {
+                    AsyncImage(model = thumb, contentDescription = state.artistProfileName, contentScale = ContentScale.Crop, modifier = Modifier.size(132.dp).clip(CircleShape))
+                } else {
+                    UserAvatar(96.dp)
+                }
+                Text(state.artistProfileName, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text)
+                if (!state.artistProfileLoading) {
+                    val summary = buildString {
+                        append("${allSongs.size} official songs")
+                        if (albums.isNotEmpty()) append(" • ${albums.size} albums")
+                        if (singles.isNotEmpty()) append(" • ${singles.size} singles")
+                    }
+                    Text(summary, fontSize = 12.5.sp, color = SpotifyColors.Muted)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        enabled = allSongs.isNotEmpty(),
+                        onClick = { onPlayList(allSongs, 0) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.Green),
+                    ) { Text("Play All", color = Color.White, fontWeight = FontWeight.Bold) }
+                    Button(
+                        enabled = allSongs.isNotEmpty(),
+                        onClick = { allSongs.firstOrNull()?.let { onStartRadio(it, RadioMode.ARTIST) } },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.ElevatedSoft),
+                    ) { Text("Start Radio", color = SpotifyColors.Text, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+        if (state.artistProfileLoading) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyColors.Green)
+                }
+            }
+        } else {
+            if (allSongs.isNotEmpty()) {
+                item { Text("All Songs", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text) }
+                itemsIndexed(allSongs, key = { i, t -> "art_${t.id}_$i" }) { idx, track ->
+                    SpotifyTrackRow(
+                        track = track,
+                        playing = state.currentTrack?.id == track.id,
+                        liked = state.liked.any { it.id == track.id },
+                        offline = state.offline.any { it.id == track.id } || state.cached.any { it.id == track.id },
+                        downloading = state.downloadingIds.contains(track.id),
+                        onPlay = { onPlayList(allSongs, idx) },
+                        onStartRadio = { onStartRadio(track, RadioMode.SONG) },
+                        onLike = { onLike(track) },
+                        onDownload = { onDownload(track) },
+                        onAdd = { onAddToPlaylist(track) },
+                    )
+                }
+            }
+            if (albums.isNotEmpty()) {
+                item { Text("Albums", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(albums, key = { it.id }) { alb ->
+                            SpotifySquareCard(alb) { onSearchRelease("${state.artistProfileName} ${alb.title}") }
+                        }
+                    }
+                }
+            }
+            if (singles.isNotEmpty()) {
+                item { Text("Singles", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = SpotifyColors.Text) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(singles, key = { it.id }) { sg ->
+                            SpotifySquareCard(sg) { onSearchRelease("${state.artistProfileName} ${sg.title}") }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2712,6 +2848,7 @@ private fun NowPlayingScreen(
     onSleep: () -> Unit,
     onRefreshRadio: () -> Unit,
     onPlayFromQueue: (Int) -> Unit,
+    onOpenArtist: (String) -> Unit,
 ) {
     val track = state.currentTrack ?: return
     var sheetTab by remember { mutableStateOf(SheetTab.PLAYER) }
@@ -2790,7 +2927,14 @@ private fun NowPlayingScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(track.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(track.artist, fontSize = 15.sp, color = SpotifyColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                track.artist,
+                                fontSize = 15.sp,
+                                color = SpotifyColors.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenArtist(track.artist) },
+                            )
                         }
                         IconButton(onClick = { onLike(track) }) {
                             Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = if (liked) SpotifyColors.Green else SpotifyColors.Text, modifier = Modifier.size(28.dp))

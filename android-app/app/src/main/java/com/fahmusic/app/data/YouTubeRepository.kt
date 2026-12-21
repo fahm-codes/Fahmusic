@@ -169,7 +169,7 @@ class YouTubeRepository {
 
         val regional = regionalTrendingQueries[region] ?: regionalTrendingQueries[AppRegion.GLOBAL]!!
         val regionalJob = async(Dispatchers.IO) {
-            val tracks = runSafeSearch(regional.second, 10, region, apiKey)
+            val tracks = runSafeSearch(regional.second, 20, region, apiKey)
             HomeSection(title = regional.first, query = regional.second, tracks = tracks)
         }
 
@@ -189,7 +189,7 @@ class YouTubeRepository {
             }
 
             async(Dispatchers.IO) {
-                val tracks = runSafeSearch(query, 10, region, apiKey)
+                val tracks = runSafeSearch(query, 20, region, apiKey)
                 HomeSection(title = candidate.shelf.title, query = query, tracks = tracks)
             }
         }
@@ -260,6 +260,18 @@ class YouTubeRepository {
         val clean = query.trim()
         if (clean.isEmpty()) return@withContext emptyList()
 
+        // 1. Primary: YouTube Music InnerTube SONGS filter (official studio/Topic releases, no API key needed)
+        if (musicOnly) {
+            val ytMusicHits = runCatching {
+                InnerTubeClient.searchSongs(clean, limit * 2, region)
+                    .filter(::isValidSingleMusicTrack)
+                    .distinctBy { it.id }
+                    .take(limit)
+            }.getOrNull()
+            if (!ytMusicHits.isNullOrEmpty()) return@withContext ytMusicHits
+        }
+
+        // 2. Secondary (optional): YouTube Data API v3 when user provides a key
         val effectiveKey = apiKey.trim().ifBlank { BuildConfig.YOUTUBE_API_KEY }
         if (musicOnly && effectiveKey.isNotBlank()) {
             val apiResults = runCatching {
@@ -268,7 +280,7 @@ class YouTubeRepository {
             if (!apiResults.isNullOrEmpty()) return@withContext apiResults
         }
 
-        // Fallback: NewPipeExtractor with strict single-track + negative keyword filtering
+        // 3. Fallback: NewPipeExtractor with strict single-track + negative keyword filtering
         val extractorQuery = if (musicOnly) {
             "$clean song -cover -live -acoustic -grammar -lesson"
         } else {
@@ -282,6 +294,48 @@ class YouTubeRepository {
             .filter { !musicOnly || isValidSingleMusicTrack(it) }
             .distinctBy { it.id }
             .take(limit)
+    }
+
+    /** Official YouTube Music artist discography (`browseId` -> All Songs, Albums, Singles). */
+    suspend fun getArtistDiscography(
+        artistName: String,
+        region: AppRegion = AppRegion.GLOBAL,
+    ): List<HomeSection> = withContext(Dispatchers.IO) {
+        val clean = artistName.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val artist = InnerTubeClient.searchArtists(clean, limit = 1, region = region).firstOrNull()
+        val discography = artist?.let { InnerTubeClient.browseArtist(it.browseId, region) }
+        val resolvedName = discography?.name?.ifBlank { clean } ?: clean
+        val thumb = discography?.thumbnailUrl.orEmpty()
+
+        val allSongs = mutableListOf<Track>()
+        val seen = mutableSetOf<String>()
+        discography?.topSongs.orEmpty().forEach { t ->
+            if (seen.add(t.id)) allSongs.add(t)
+        }
+        val extraSongs = runCatching {
+            InnerTubeClient.searchSongs(clean, limit = 50, region = region)
+                .filter(::isValidSingleMusicTrack)
+        }.getOrDefault(emptyList())
+        val matchKey = resolvedName.lowercase()
+        extraSongs.forEach { t ->
+            if (t.id !in seen && (t.artist.contains(matchKey, ignoreCase = true) || allSongs.isEmpty())) {
+                seen.add(t.id)
+                allSongs.add(t)
+            }
+        }
+
+        listOfNotNull(
+            allSongs.takeIf { it.isNotEmpty() }?.let {
+                HomeSection("All Songs", resolvedName, it, thumb.ifBlank { it.first().thumbnailUrl })
+            },
+            discography?.albums?.takeIf { it.isNotEmpty() }?.let {
+                HomeSection("Albums", resolvedName, it, thumb)
+            },
+            discography?.singles?.takeIf { it.isNotEmpty() }?.let {
+                HomeSection("Singles", resolvedName, it, thumb)
+            },
+        )
     }
 
     /**
@@ -400,6 +454,26 @@ class YouTubeRepository {
                 track
             }
             val url = sourceTrack.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${sourceTrack.id}" }
+
+            // 1. Primary: direct audio-only stream via YouTube Music InnerTube `player`
+            val innerTubeStream = runCatching {
+                InnerTubeClient.resolveAudioStream(sourceTrack)
+            }.getOrNull()
+            if (innerTubeStream != null) {
+                val mergedTrack = if (isSpotifyImported) {
+                    innerTubeStream.track.copy(
+                        title = track.title,
+                        artist = track.artist,
+                        durationSec = if (track.durationSec > 0) track.durationSec else innerTubeStream.track.durationSec,
+                        thumbnailUrl = track.thumbnailUrl.ifBlank { innerTubeStream.track.thumbnailUrl },
+                    )
+                } else {
+                    innerTubeStream.track
+                }
+                return@withContext innerTubeStream.copy(track = mergedTrack).also { streamCache[track.id] = it }
+            }
+
+            // 2. Fallback: NewPipeExtractor (handles signature deciphering if required)
             val info = StreamInfo.getInfo(ServiceList.YouTube, url)
             val bestAudio = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
@@ -524,21 +598,38 @@ class YouTubeRepository {
             }
         }
 
-        // 1. Prefer YouTube Data API v3 (type=video, videoCategoryId=10) when configured
-        val effectiveKey = apiKey.trim().ifBlank { BuildConfig.YOUTUBE_API_KEY }
-        if (effectiveKey.isNotBlank()) {
-            val apiQuery = when (mode) {
-                RadioMode.ARTIST -> "${seed.artist} similar artists official audio"
-                RadioMode.MIX -> "${seed.artist} ${seed.title} mix official audio"
-                RadioMode.SONG -> "${seed.title} ${seed.artist} similar song official audio"
-            }
+        // 1. For Artist Radio, resolve the artist's official YT Music `browseId` -> Top Songs first
+        if (mode == RadioMode.ARTIST && seed.artist.isNotBlank()) {
             runCatching {
-                searchYouTubeDataApi(apiQuery, limit + 8, region, effectiveKey)
+                val artist = InnerTubeClient.searchArtists(seed.artist, limit = 1, region = region).firstOrNull()
+                if (artist != null) {
+                    InnerTubeClient.browseArtist(artist.browseId, region)?.topSongs.orEmpty()
+                } else {
+                    emptyList()
+                }
             }.getOrNull()?.let(::addUnique)
         }
 
-        // 2. For Song Radio, also extract YouTube related music tracks via NewPipe
-        if (collected.size < limit && mode != RadioMode.ARTIST && seed.id.isNotBlank() && !seed.id.startsWith("spotify_")) {
+        // 2. Primary: YouTube Music InnerTube `next` endpoint seeded by official videoId (`RDAMVM{id}`)
+        val nextSeedId = when {
+            seed.id.length == 11 && !seed.id.startsWith("spotify_") -> seed.id
+            else -> collected.firstOrNull()?.id.orEmpty()
+        }
+        if (collected.size < limit && nextSeedId.length == 11) {
+            runCatching {
+                InnerTubeClient.nextTracks(nextSeedId, limit + 10, region, excluded)
+            }.getOrNull()?.let(::addUnique)
+        }
+        // 2b. Second-hop seed expansion so Auto Radio & Up Next stay deeply populated (30-40 tracks)
+        if (collected.size < limit && collected.size >= 3) {
+            val hopSeedId = collected[2].id
+            runCatching {
+                InnerTubeClient.nextTracks(hopSeedId, limit + 10, region, excluded + seen)
+            }.getOrNull()?.let(::addUnique)
+        }
+
+        // 3. Fallback: NewPipe relatedItems for Song Radio if InnerTube returned too few
+        if (collected.size < limit && mode != RadioMode.ARTIST && seed.id.length == 11 && !seed.id.startsWith("spotify_")) {
             val url = seed.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${seed.id}" }
             runCatching {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, url)
@@ -548,13 +639,9 @@ class YouTubeRepository {
             }.getOrNull()?.let(::addUnique)
         }
 
-        // 3. Fallback search by artist / mood / region so endless playback never stalls
+        // 4. Final fallback: filtered SONGS search so endless playback never stalls
         if (collected.size < limit) {
-            val fallbackQuery = if (mode == RadioMode.ARTIST) {
-                "${seed.artist} official audio"
-            } else {
-                "${seed.artist.ifBlank { seed.title }} official audio"
-            }
+            val fallbackQuery = seed.artist.ifBlank { seed.title }
             runCatching {
                 searchTracks(fallbackQuery, limit + 6, region = region, apiKey = apiKey, musicOnly = true)
             }.getOrNull()?.let(::addUnique)

@@ -155,7 +155,7 @@ enum class AppTab(val label: String) {
 }
 
 enum class OverlayPage {
-    NONE, PROFILE, STATS, HISTORY, UPDATES, SETTINGS, MESSAGES
+    NONE, PROFILE, ARTIST, STATS, HISTORY, UPDATES, SETTINGS, MESSAGES
 }
 
 enum class HomeFilter(val label: String) {
