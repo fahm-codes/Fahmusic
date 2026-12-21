@@ -42,7 +42,7 @@ HOME_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TTL_SECONDS = 1800
 HOME_TTL_SECONDS = 6 * 3600
 
-app = FastAPI(title="Fahmusic API", version="1.1.6")
+app = FastAPI(title="Fahmusic API", version="1.1.7")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -218,8 +218,14 @@ def _search_youtube_data_api_sync(query: str, limit: int, region: str) -> list[d
 
 # ---------- SimpMusic-style YouTube Music InnerTube client ----------
 YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
+YT_API_BASE = "https://www.youtube.com/youtubei/v1"
 YTM_WEB_VERSION = "1.20250115.01.00"
-YTM_IOS_VERSION = "20.03.02"
+VISIONOS_CLIENT_VERSION = "1.02"
+VISIONOS_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+)
+_visitor_cache: dict[str, Any] = {"value": "", "expires_at": 0.0, "verified": False}
 YTM_FILTER_PARAMS = {
     "SONGS": "EgWKAQIIAWoKEAkQBRAKEAMQBA==",
     "ALBUMS": "EgWKAQIYAWoKEAkQBRAKEAMQBA==",
@@ -228,38 +234,79 @@ YTM_FILTER_PARAMS = {
 CLOCK_RE = re.compile(r"^\d{1,2}(:\d{2}){1,2}$")
 
 
-def _ytm_context(region: str = "GLOBAL", ios_player: bool = False) -> dict[str, Any]:
+def _get_visionos_visitor_data(region: str = "GLOBAL", force_refresh: bool = False) -> str:
+    now = time.time()
+    if not force_refresh and _visitor_cache["value"] and _visitor_cache["expires_at"] > now:
+        return str(_visitor_cache["value"])
+    gl = "US" if not region or region == "GLOBAL" else region.upper()
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            r = client.post(
+                f"{YT_API_BASE}/visitor_id?prettyPrint=false",
+                json={"context": {"client": {"clientName": "VISIONOS", "clientVersion": VISIONOS_CLIENT_VERSION, "hl": "en", "gl": gl}}},
+                headers={
+                    "User-Agent": VISIONOS_USER_AGENT,
+                    "Origin": "https://www.youtube.com",
+                    "Referer": "https://www.youtube.com/",
+                },
+            )
+            if r.status_code == 200:
+                vd = str(((r.json() or {}).get("responseContext") or {}).get("visitorData") or "")
+                if vd:
+                    _visitor_cache["value"] = vd
+                    _visitor_cache["expires_at"] = now + 6 * 3600
+                    _visitor_cache["verified"] = False
+                    return vd
+    except Exception:
+        pass
+    return ""
+
+
+def _ytm_context(region: str = "GLOBAL", visionos_player: bool = False, visitor_data: str = "") -> dict[str, Any]:
     gl = "US" if not region or region == "GLOBAL" else region.upper()
     client: dict[str, Any] = {
-        "clientName": "IOS" if ios_player else "WEB_REMIX",
-        "clientVersion": YTM_IOS_VERSION if ios_player else YTM_WEB_VERSION,
+        "clientName": "VISIONOS" if visionos_player else "WEB_REMIX",
+        "clientVersion": VISIONOS_CLIENT_VERSION if visionos_player else YTM_WEB_VERSION,
         "hl": "en",
         "gl": gl,
     }
-    if ios_player:
+    if visionos_player:
         client.update({
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.2.0.22C152",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "userAgent": VISIONOS_USER_AGENT,
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
         })
+        if visitor_data:
+            client["visitorData"] = visitor_data
     return {"client": client}
 
 
-def _ytm_post(endpoint: str, payload: dict[str, Any], ios_player: bool = False) -> dict[str, Any] | None:
+def _ytm_post(
+    endpoint: str,
+    payload: dict[str, Any],
+    visionos_player: bool = False,
+    visitor_data: str = "",
+) -> dict[str, Any] | None:
+    base = YT_API_BASE if visionos_player else YTM_API_BASE
+    origin = "https://www.youtube.com" if visionos_player else "https://music.youtube.com"
     headers = {
         "User-Agent": (
-            f"com.google.ios.youtube/{YTM_IOS_VERSION} (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X)"
-            if ios_player
+            VISIONOS_USER_AGENT
+            if visionos_player
             else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
         ),
-        "Origin": "https://music.youtube.com",
-        "Referer": "https://music.youtube.com/",
-        "X-YouTube-Client-Name": "5" if ios_player else "67",
-        "X-YouTube-Client-Version": YTM_IOS_VERSION if ios_player else YTM_WEB_VERSION,
+        "Origin": origin,
+        "Referer": f"{origin}/",
+        "X-YouTube-Client-Name": "101" if visionos_player else "67",
+        "X-YouTube-Client-Version": VISIONOS_CLIENT_VERSION if visionos_player else YTM_WEB_VERSION,
     }
+    if visionos_player and visitor_data:
+        headers["X-Goog-Visitor-Id"] = visitor_data
     try:
         with httpx.Client(timeout=10.0) as client:
-            r = client.post(f"{YTM_API_BASE}/{endpoint}?prettyPrint=false", json=payload, headers=headers)
+            r = client.post(f"{base}/{endpoint}?prettyPrint=false", json=payload, headers=headers)
             if r.status_code != 200:
                 return None
             return r.json()
@@ -511,38 +558,69 @@ def _ytmusic_next_sync(
     return out
 
 
+def _probe_mid_range(url: str, content_length: int) -> bool:
+    start = content_length // 2 if content_length > 2048 else 0
+    try:
+        with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+            r = client.get(
+                url,
+                headers={"User-Agent": VISIONOS_USER_AGENT, "Range": f"bytes={start}-{start + 1}"},
+            )
+            return r.status_code in (200, 206)
+    except Exception:
+        return False
+
+
 def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[str, Any] | None:
-    root = _ytm_post(
-        "player",
-        {
-            "context": _ytm_context(region, ios_player=True),
-            "videoId": video_id,
-            "contentCheckOk": True,
-            "racyCheckOk": True,
-        },
-        ios_player=True,
-    )
-    if not root:
+    max_attempts = 2 if _visitor_cache.get("verified") else 5
+    root = None
+    best = None
+    for attempt in range(max_attempts):
+        vd = _get_visionos_visitor_data(region, force_refresh=(attempt > 0))
+        if not vd:
+            continue
+        candidate = _ytm_post(
+            "player",
+            {
+                "context": _ytm_context(region, visionos_player=True, visitor_data=vd),
+                "videoId": video_id,
+                "contentCheckOk": True,
+                "racyCheckOk": True,
+            },
+            visionos_player=True,
+            visitor_data=vd,
+        )
+        if not candidate:
+            continue
+        status = (candidate.get("playabilityStatus") or {}).get("status")
+        if status and str(status).upper() != "OK":
+            continue
+        formats = [
+            f for f in ((candidate.get("streamingData") or {}).get("adaptiveFormats") or [])
+            if isinstance(f, dict) and str(f.get("mimeType") or "").startswith("audio/") and f.get("url")
+        ]
+        if not formats:
+            continue
+        formats.sort(
+            key=lambda f: (
+                3 if "audio/mp4" in str(f.get("mimeType") or "").lower()
+                else 2 if "webm" in str(f.get("mimeType") or "").lower()
+                else 1,
+                int(f.get("bitrate") or 0),
+            ),
+            reverse=True,
+        )
+        cand_best = formats[0]
+        if _visitor_cache.get("verified") and attempt == 0:
+            root, best = candidate, cand_best
+            break
+        if _probe_mid_range(str(cand_best["url"]), int(cand_best.get("contentLength") or 0)):
+            _visitor_cache["verified"] = True
+            root, best = candidate, cand_best
+            break
+        _visitor_cache["verified"] = False
+    if not root or not best:
         return None
-    status = (root.get("playabilityStatus") or {}).get("status")
-    if status and str(status).upper() != "OK":
-        return None
-    formats = [
-        f for f in ((root.get("streamingData") or {}).get("adaptiveFormats") or [])
-        if isinstance(f, dict) and str(f.get("mimeType") or "").startswith("audio/") and f.get("url")
-    ]
-    if not formats:
-        return None
-    formats.sort(
-        key=lambda f: (
-            3 if "audio/mp4" in str(f.get("mimeType") or "").lower()
-            else 2 if "webm" in str(f.get("mimeType") or "").lower()
-            else 1,
-            int(f.get("bitrate") or 0),
-        ),
-        reverse=True,
-    )
-    best = formats[0]
     raw_mime = str(best.get("mimeType") or "audio/mp4").split(";")[0].strip()
     ext = "webm" if "webm" in raw_mime else "mp3" if "mpeg" in raw_mime else "m4a"
     details = root.get("videoDetails") or {}
@@ -555,7 +633,7 @@ def _ytmusic_player_stream_sync(video_id: str, region: str = "GLOBAL") -> dict[s
         "stream_url": str(best["url"]),
         "ext": ext,
         "content_type": raw_mime,
-        "headers": {"User-Agent": f"com.google.ios.youtube/{YTM_IOS_VERSION} (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X)"},
+        "headers": {"User-Agent": VISIONOS_USER_AGENT},
     }
 
 
@@ -759,7 +837,7 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Fahmusic",
-        "version": "1.1.6",
+        "version": "1.1.7",
         "yt_dlp": yt_dlp.version.__version__,
         "youtube_api_enabled": bool(os.getenv("FAHMUSIC_YOUTUBE_API_KEY", "").strip()),
     }
@@ -883,7 +961,7 @@ async def home(
 
     sections = await asyncio.gather(*(load_section(t, q) for t, q in all_defs))
     payload = {
-        "version": "1.1.6",
+        "version": "1.1.7",
         "region": reg,
         "radio_mode": "auto",
         "sections": [s for s in sections if s["tracks"]],

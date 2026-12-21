@@ -12,8 +12,8 @@ android {
         applicationId = "com.fahmusic.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.1.6"
+        versionCode = 9
+        versionName = "1.1.7"
 
         val ytApiKey = (System.getenv("FAHMUSIC_YOUTUBE_API_KEY") ?: "")
             .replace("\\", "\\\\")

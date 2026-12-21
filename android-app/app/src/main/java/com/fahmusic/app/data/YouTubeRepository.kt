@@ -439,10 +439,16 @@ class YouTubeRepository {
         return h * 3600L + min * 60L + sec
     }
 
-    suspend fun resolveStream(track: Track, forceRefresh: Boolean = false): ResolvedStream =
+    suspend fun resolveStream(
+        track: Track,
+        forceRefresh: Boolean = false,
+        skipInnerTube: Boolean = false,
+    ): ResolvedStream =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            if (!forceRefresh) {
+            if (forceRefresh) {
+                streamCache.remove(track.id)
+            } else {
                 streamCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { return@withContext it }
             }
 
@@ -455,22 +461,24 @@ class YouTubeRepository {
             }
             val url = sourceTrack.sourceUrl.ifBlank { "https://www.youtube.com/watch?v=${sourceTrack.id}" }
 
-            // 1. Primary: direct audio-only stream via YouTube Music InnerTube `player`
-            val innerTubeStream = runCatching {
-                InnerTubeClient.resolveAudioStream(sourceTrack)
-            }.getOrNull()
-            if (innerTubeStream != null) {
-                val mergedTrack = if (isSpotifyImported) {
-                    innerTubeStream.track.copy(
-                        title = track.title,
-                        artist = track.artist,
-                        durationSec = if (track.durationSec > 0) track.durationSec else innerTubeStream.track.durationSec,
-                        thumbnailUrl = track.thumbnailUrl.ifBlank { innerTubeStream.track.thumbnailUrl },
-                    )
-                } else {
-                    innerTubeStream.track
+            // 1. Primary: direct audio-only stream via InnerTube `player` (`VISIONOS` + cached `visitorData`)
+            if (!skipInnerTube) {
+                val innerTubeStream = runCatching {
+                    InnerTubeClient.resolveAudioStream(sourceTrack)
+                }.getOrNull()
+                if (innerTubeStream != null) {
+                    val mergedTrack = if (isSpotifyImported) {
+                        innerTubeStream.track.copy(
+                            title = track.title,
+                            artist = track.artist,
+                            durationSec = if (track.durationSec > 0) track.durationSec else innerTubeStream.track.durationSec,
+                            thumbnailUrl = track.thumbnailUrl.ifBlank { innerTubeStream.track.thumbnailUrl },
+                        )
+                    } else {
+                        innerTubeStream.track
+                    }
+                    return@withContext innerTubeStream.copy(track = mergedTrack).also { streamCache[track.id] = it }
                 }
-                return@withContext innerTubeStream.copy(track = mergedTrack).also { streamCache[track.id] = it }
             }
 
             // 2. Fallback: NewPipeExtractor (handles signature deciphering if required)

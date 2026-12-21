@@ -584,7 +584,7 @@
   function openFeedbackDialog(fromShake = false) {
     openDialog(
       fromShake ? "Shake detected — Report & Feedback" : "Report & Feedback",
-      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.6 diagnostics.</p>
+      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.7 diagnostics.</p>
        <input class="dialog-input" id="fbTitle" placeholder="Short title" style="width:100%;margin-bottom:8px" />
        <textarea class="dialog-input" id="fbDesc" rows="3" placeholder="Describe the bug or suggestion..." style="width:100%;border-radius:14px;resize:vertical"></textarea>
        <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="fbSendBtn">Submit Issue</button></div>`,
@@ -593,7 +593,7 @@
           const title = ($("fbTitle").value || "").trim();
           const desc = ($("fbDesc").value || "").trim();
           if (!title || !desc) { toast("Enter title and description"); return; }
-          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.6 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
+          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.7 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
           const url = `https://github.com/fahm-codes/Fahmusic/issues/new?title=${encodeURIComponent("[Bug] " + title)}&body=${encodeURIComponent(body)}`;
           window.open(url, "_blank", "noopener");
           closeDialog();

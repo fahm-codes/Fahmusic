@@ -16,7 +16,7 @@ object DownloadHelper {
         val temp = File(target.parentFile, "${target.name}.part")
         val req = Request.Builder()
             .url(resolved.streamUrl)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", InnerTubeClient.PLAYER_USER_AGENT)
             .build()
         try {
             OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->
@@ -49,7 +49,7 @@ object DownloadHelper {
 
         val req = Request.Builder()
             .url(resolved.streamUrl)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", InnerTubeClient.PLAYER_USER_AGENT)
             .build()
 
         try {

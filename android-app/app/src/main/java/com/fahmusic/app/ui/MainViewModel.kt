@@ -170,6 +170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var radioLoading = false
     private var activeRadioStation: RadioStation? = null
     private var radioFallbackIndex = 0
+    private var retriedTrackId: String? = null
     private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _state.update { it.copy(isOnline = true) }
@@ -207,16 +208,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val current = _state.value.currentTrack
             val station = activeRadioStation
-            if (station != null && _state.value.currentTrack?.isLiveRadio == true) {
+            if (station != null && current?.isLiveRadio == true) {
                 val nextFallback = station.fallbackUrls.getOrNull(radioFallbackIndex)
                 if (nextFallback != null) {
                     radioFallbackIndex += 1
-                    _state.value.currentTrack?.let { startExoPlayer(Uri.parse(nextFallback), it) }
+                    startExoPlayer(Uri.parse(nextFallback), current)
                     return
                 }
+            } else if (current != null && !current.isLiveRadio && retriedTrackId != current.id && _state.value.isOnline) {
+                retriedTrackId = current.id
+                viewModelScope.launch {
+                    runCatching { repo.resolveStream(current, forceRefresh = true, skipInnerTube = true) }
+                        .onSuccess { resolved ->
+                            _state.update { it.copy(currentTrack = resolved.track) }
+                            startExoPlayer(Uri.parse(resolved.streamUrl), resolved.track)
+                        }
+                        .onFailure {
+                            showMessage("Could not play this track (${error.errorCodeName}).")
+                            _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                        }
+                }
+                return
             }
-            showMessage("Could not play this track.")
+            showMessage("Could not play this track (${error.errorCodeName}).")
             _state.update { it.copy(isBuffering = false, isPlaying = false) }
         }
     }
@@ -806,6 +822,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playTrack(track: Track) {
         activeRadioStation = null
         radioFallbackIndex = 0
+        retriedTrackId = null
         controller?.pause()
         finishListeningSession()
         if (!track.isLiveRadio) beginListeningSession(track)

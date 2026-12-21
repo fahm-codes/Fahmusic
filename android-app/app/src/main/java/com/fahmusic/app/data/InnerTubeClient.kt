@@ -36,11 +36,24 @@ internal object InnerTubeClient {
     )
 
     private const val YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
+    private const val YT_API_BASE = "https://www.youtube.com/youtubei/v1"
     private const val YTM_ORIGIN = "https://music.youtube.com"
+    private const val YT_ORIGIN = "https://www.youtube.com"
     private const val WEB_REMIX_VERSION = "1.20250115.01.00"
-    private const val IOS_PLAYER_VERSION = "20.03.02"
+    private const val VISIONOS_CLIENT_VERSION = "1.02"
+    internal const val PLAYER_USER_AGENT =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private const val VISITOR_TTL_MS = 6L * 60L * 60L * 1000L
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val durationRegex = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
+
+    private val visitorLock = Any()
+    @Volatile
+    private var cachedVisitorData: String? = null
+    @Volatile
+    private var visitorExpiresAtMs: Long = 0L
+    @Volatile
+    private var visitorVerified: Boolean = false
 
     private fun webRemixContext(region: AppRegion): JsonObject = JsonObject().apply {
         add("client", JsonObject().apply {
@@ -51,34 +64,91 @@ internal object InnerTubeClient {
         })
     }
 
-    private fun iosPlayerContext(region: AppRegion): JsonObject = JsonObject().apply {
+    private fun visionOsPlayerContext(region: AppRegion, visitorData: String): JsonObject = JsonObject().apply {
         add("client", JsonObject().apply {
-            addProperty("clientName", "IOS")
-            addProperty("clientVersion", IOS_PLAYER_VERSION)
-            addProperty("deviceModel", "iPhone16,2")
-            addProperty("osName", "iPhone")
-            addProperty("osVersion", "18.2.0.22C152")
+            addProperty("clientName", "VISIONOS")
+            addProperty("clientVersion", VISIONOS_CLIENT_VERSION)
+            addProperty("deviceMake", "Apple")
+            addProperty("deviceModel", "RealityDevice17,1")
+            addProperty("userAgent", PLAYER_USER_AGENT)
+            addProperty("osName", "visionOS")
+            addProperty("osVersion", "26.5.23O471")
             addProperty("hl", "en")
             addProperty("gl", if (region == AppRegion.GLOBAL) "US" else region.code)
+            if (visitorData.isNotBlank()) {
+                addProperty("visitorData", visitorData)
+            }
         })
     }
 
-    private fun post(endpoint: String, body: JsonObject, isIosPlayer: Boolean = false): JsonObject? {
-        val url = "$YTM_API_BASE/$endpoint?prettyPrint=false"
-        val userAgent = if (isIosPlayer) {
-            "com.google.ios.youtube/$IOS_PLAYER_VERSION (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X)"
+    private fun fetchVisitorData(region: AppRegion, forceRefresh: Boolean = false): String {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedVisitorData?.takeIf { it.isNotBlank() && visitorExpiresAtMs > now }?.let { return it }
+        }
+        synchronized(visitorLock) {
+            val nowLocked = System.currentTimeMillis()
+            if (!forceRefresh) {
+                cachedVisitorData?.takeIf { it.isNotBlank() && visitorExpiresAtMs > nowLocked }?.let { return it }
+            }
+            val payload = JsonObject().apply {
+                add("context", JsonObject().apply {
+                    add("client", JsonObject().apply {
+                        addProperty("clientName", "VISIONOS")
+                        addProperty("clientVersion", VISIONOS_CLIENT_VERSION)
+                        addProperty("hl", "en")
+                        addProperty("gl", if (region == AppRegion.GLOBAL) "US" else region.code)
+                    })
+                })
+            }
+            val req = Request.Builder()
+                .url("$YT_API_BASE/visitor_id?prettyPrint=false")
+                .header("User-Agent", PLAYER_USER_AGENT)
+                .header("Origin", YT_ORIGIN)
+                .header("Referer", "$YT_ORIGIN/")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            val vd = runCatching {
+                OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    val raw = resp.body?.string().orEmpty()
+                    if (raw.isBlank()) "" else JsonParser.parseString(raw).asJsonObject
+                        .obj("responseContext")?.str("visitorData").orEmpty()
+                }
+            }.getOrDefault("")
+            if (vd.isNotBlank()) {
+                cachedVisitorData = vd
+                visitorExpiresAtMs = nowLocked + VISITOR_TTL_MS
+                visitorVerified = false
+            }
+            return vd
+        }
+    }
+
+    private fun post(
+        endpoint: String,
+        body: JsonObject,
+        isVisionOsPlayer: Boolean = false,
+        visitorData: String = "",
+    ): JsonObject? {
+        val base = if (isVisionOsPlayer) YT_API_BASE else YTM_API_BASE
+        val origin = if (isVisionOsPlayer) YT_ORIGIN else YTM_ORIGIN
+        val userAgent = if (isVisionOsPlayer) {
+            PLAYER_USER_AGENT
         } else {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
         }
-        val req = Request.Builder()
-            .url(url)
+        val builder = Request.Builder()
+            .url("$base/$endpoint?prettyPrint=false")
             .header("User-Agent", userAgent)
-            .header("Origin", YTM_ORIGIN)
-            .header("Referer", "$YTM_ORIGIN/")
-            .header("X-YouTube-Client-Name", if (isIosPlayer) "5" else "67")
-            .header("X-YouTube-Client-Version", if (isIosPlayer) IOS_PLAYER_VERSION else WEB_REMIX_VERSION)
-            .post(body.toString().toRequestBody(jsonMediaType))
-            .build()
+            .header("Origin", origin)
+            .header("Referer", "$origin/")
+            .header("X-YouTube-Client-Name", if (isVisionOsPlayer) "101" else "67")
+            .header("X-YouTube-Client-Version", if (isVisionOsPlayer) VISIONOS_CLIENT_VERSION else WEB_REMIX_VERSION)
+        if (isVisionOsPlayer && visitorData.isNotBlank()) {
+            builder.header("X-Goog-Visitor-Id", visitorData)
+        }
+        val req = builder.post(body.toString().toRequestBody(jsonMediaType)).build()
         return runCatching {
             OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -231,24 +301,65 @@ internal object InnerTubeClient {
             .take(limit)
     }
 
-    /** Direct audio-only stream resolution via InnerTube `player` (`IOS` client, no cipher). */
+    /** Direct full-length seekable audio stream via InnerTube `player` (`VISIONOS` + verified `visitorData`). */
     fun resolveAudioStream(
         track: Track,
         region: AppRegion = AppRegion.GLOBAL,
     ): ResolvedStream? {
         if (track.id.length != 11) return null
-        val payload = JsonObject().apply {
-            add("context", iosPlayerContext(region))
-            addProperty("videoId", track.id)
-            addProperty("contentCheckOk", true)
-            addProperty("racyCheckOk", true)
+        var root: JsonObject? = null
+        var chosen: JsonObject? = null
+        val maxAttempts = if (visitorVerified) 2 else 5
+        for (attempt in 0 until maxAttempts) {
+            val forceRefresh = attempt > 0
+            val candidate = fetchVisionOsPlayer(track.id, region, forceRefreshVisitor = forceRefresh)
+                ?: continue
+            val best = pickBestAudioFormat(candidate) ?: continue
+            val url = best.str("url") ?: continue
+            val clen = best.str("contentLength")?.toLongOrNull() ?: 0L
+            if (visitorVerified && attempt == 0) {
+                root = candidate
+                chosen = best
+                break
+            }
+            if (probeMidRange(url, clen)) {
+                visitorVerified = true
+                root = candidate
+                chosen = best
+                break
+            }
+            visitorVerified = false
         }
-        val root = post("player", payload, isIosPlayer = true) ?: return null
-        val status = root.obj("playabilityStatus")?.str("status")
-        if (status != null && !status.equals("OK", ignoreCase = true)) return null
+        val validRoot = root ?: return null
+        val best = chosen ?: return null
+        val streamUrl = best.str("url") ?: return null
+        val rawMime = best.str("mimeType").orEmpty().substringBefore(";").trim().ifBlank { "audio/mp4" }
+        val ext = when {
+            rawMime.contains("webm") -> "webm"
+            rawMime.contains("mp4") || rawMime.contains("m4a") -> "m4a"
+            rawMime.contains("mpeg") -> "mp3"
+            else -> "m4a"
+        }
+        val details = validRoot.obj("videoDetails")
+        val enriched = track.copy(
+            title = details?.str("title")?.takeIf { it.isNotBlank() } ?: track.title,
+            artist = details?.str("author")?.let(::cleanTopic)?.takeIf { it.isNotBlank() } ?: track.artist,
+            durationSec = details?.str("lengthSeconds")?.toLongOrNull() ?: track.durationSec,
+            thumbnailUrl = track.thumbnailUrl.ifBlank { extractBestThumbnail(details?.obj("thumbnail")) },
+            sourceUrl = "https://www.youtube.com/watch?v=${track.id}",
+        )
+        return ResolvedStream(
+            track = enriched,
+            streamUrl = streamUrl,
+            ext = ext,
+            mimeType = rawMime,
+            expiresAtMs = System.currentTimeMillis() + 20L * 60L * 1000L,
+        )
+    }
 
+    private fun pickBestAudioFormat(root: JsonObject): JsonObject? {
         val formats = root.obj("streamingData")?.arr("adaptiveFormats") ?: return null
-        val best = formats
+        return formats
             .mapNotNull { it.takeIf(JsonElement::isJsonObject)?.asJsonObject }
             .filter { obj ->
                 val mime = obj.str("mimeType").orEmpty()
@@ -265,31 +376,46 @@ internal object InnerTubeClient {
                     }
                 }.thenByDescending { it.long("bitrate") ?: 0L },
             )
-            .firstOrNull() ?: return null
+            .firstOrNull()
+    }
 
-        val streamUrl = best.str("url") ?: return null
-        val rawMime = best.str("mimeType").orEmpty().substringBefore(";").trim().ifBlank { "audio/mp4" }
-        val ext = when {
-            rawMime.contains("webm") -> "webm"
-            rawMime.contains("mp4") || rawMime.contains("m4a") -> "m4a"
-            rawMime.contains("mpeg") -> "mp3"
-            else -> "m4a"
+    /** 2-byte mid-stream Range probe to reject restricted visitorData buckets before playback. */
+    private fun probeMidRange(url: String, contentLength: Long): Boolean {
+        val start = if (contentLength > 2048L) contentLength / 2L else 0L
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", PLAYER_USER_AGENT)
+            .header("Range", "bytes=$start-${start + 1L}")
+            .build()
+        return runCatching {
+            OkHttpDownloader.httpClient.newCall(req).execute().use { resp ->
+                resp.code == 206 || resp.code == 200
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun fetchVisionOsPlayer(
+        videoId: String,
+        region: AppRegion,
+        forceRefreshVisitor: Boolean,
+    ): JsonObject? {
+        val vd = fetchVisitorData(region, forceRefresh = forceRefreshVisitor)
+        if (vd.isBlank()) return null
+        val payload = JsonObject().apply {
+            add("context", visionOsPlayerContext(region, vd))
+            addProperty("videoId", videoId)
+            addProperty("contentCheckOk", true)
+            addProperty("racyCheckOk", true)
         }
-        val details = root.obj("videoDetails")
-        val enriched = track.copy(
-            title = details?.str("title")?.takeIf { it.isNotBlank() } ?: track.title,
-            artist = details?.str("author")?.let(::cleanTopic)?.takeIf { it.isNotBlank() } ?: track.artist,
-            durationSec = details?.str("lengthSeconds")?.toLongOrNull() ?: track.durationSec,
-            thumbnailUrl = track.thumbnailUrl.ifBlank { extractBestThumbnail(details?.obj("thumbnail")) },
-            sourceUrl = "https://www.youtube.com/watch?v=${track.id}",
-        )
-        return ResolvedStream(
-            track = enriched,
-            streamUrl = streamUrl,
-            ext = ext,
-            mimeType = rawMime,
-            expiresAtMs = System.currentTimeMillis() + 20L * 60L * 1000L,
-        )
+        val root = post("player", payload, isVisionOsPlayer = true, visitorData = vd) ?: return null
+        val status = root.obj("playabilityStatus")?.str("status")
+        if (status != null && !status.equals("OK", ignoreCase = true)) return null
+        val hasAudio = root.obj("streamingData")?.arr("adaptiveFormats")
+            ?.any { el ->
+                val obj = el.takeIf(JsonElement::isJsonObject)?.asJsonObject ?: return@any false
+                obj.str("mimeType").orEmpty().startsWith("audio/") && !obj.str("url").isNullOrBlank()
+            } == true
+        return if (hasAudio) root else null
     }
 
     // ---------- JSON parsers ----------
