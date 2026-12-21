@@ -61,7 +61,7 @@
     ["KR", "South Korea"],
   ];
 
-  const APP_VIEWS = new Set(["home", "search", "library", "downloads", "history", "playlist", "profile", "stats", "updates", "messages", "settings"]);
+  const APP_VIEWS = new Set(["home", "search", "library", "downloads", "history", "playlist", "artist", "profile", "stats", "updates", "messages", "settings"]);
 
   const state = {
     view: "home",
@@ -290,7 +290,7 @@
         artist: seed?.artist || "",
         mode: state.radioMode,
         region: state.settings.region || "BD",
-        limit: "18",
+        limit: "35",
       });
       const res = await fetch(apiUrl(`/api/radio/auto?${qs.toString()}`));
       if (!res.ok) throw new Error();
@@ -584,7 +584,7 @@
   function openFeedbackDialog(fromShake = false) {
     openDialog(
       fromShake ? "Shake detected — Report & Feedback" : "Report & Feedback",
-      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.5 diagnostics.</p>
+      `<p class="muted small" style="margin-bottom:10px">Opens a pre-filled GitHub issue on fahm-codes/Fahmusic with v1.1.6 diagnostics.</p>
        <input class="dialog-input" id="fbTitle" placeholder="Short title" style="width:100%;margin-bottom:8px" />
        <textarea class="dialog-input" id="fbDesc" rows="3" placeholder="Describe the bug or suggestion..." style="width:100%;border-radius:14px;resize:vertical"></textarea>
        <div style="text-align:right;margin-top:12px"><button class="sp-green-btn" id="fbSendBtn">Submit Issue</button></div>`,
@@ -593,7 +593,7 @@
           const title = ($("fbTitle").value || "").trim();
           const desc = ($("fbDesc").value || "").trim();
           if (!title || !desc) { toast("Enter title and description"); return; }
-          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.5 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
+          const body = `${desc}\n\n---\nApp: Fahmusic v1.1.6 (Preview)\nRegion: ${state.settings.region || "BD"}\nTheme: ${state.settings.theme}${fromShake ? "\nTriggered by: 3x Shake-to-Report" : ""}`;
           const url = `https://github.com/fahm-codes/Fahmusic/issues/new?title=${encodeURIComponent("[Bug] " + title)}&body=${encodeURIComponent(body)}`;
           window.open(url, "_blank", "noopener");
           closeDialog();
@@ -673,6 +673,59 @@
 
   function renderRadioStations() { /* live FM removed; auto radio renders inside Radio tab */ }
 
+  async function openArtistProfile(artistName) {
+    const clean = String(artistName || "").split(/[,•|]/)[0].trim();
+    if (!clean || /unknown artist|fahmusic|tap a song/i.test(clean)) return;
+    $("nowPlayingModal").hidden = true;
+    document.body.classList.remove("np-open");
+    navigate("artist");
+    if ($("artistPageTitle")) $("artistPageTitle").textContent = clean;
+    const box = $("artistProfileContainer");
+    if (!box) return;
+    box.innerHTML = `<div class="loading-box">Loading songs by ${esc(clean)}...</div>`;
+    try {
+      const res = await fetch(apiUrl(`/api/artist?name=${encodeURIComponent(clean)}&region=${encodeURIComponent(state.settings.region || "BD")}`));
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      const songs = data.all_songs || data.top_songs || [];
+      const albums = data.albums || [];
+      const singles = data.singles || [];
+      const thumb = data.thumbnail || songs[0]?.thumbnail || currentLogo();
+      if ($("artistPageTitle")) $("artistPageTitle").textContent = data.name || clean;
+      box.innerHTML = `
+        <div class="artist-hero">
+          <img class="artist-hero-img" src="${esc(thumb)}" alt="${esc(data.name || clean)}" />
+          <h2>${esc(data.name || clean)}</h2>
+          <p class="muted small">${songs.length} official songs${albums.length ? ` • ${albums.length} albums` : ""}${singles.length ? ` • ${singles.length} singles` : ""}</p>
+          <div class="artist-hero-actions">
+            <button class="sp-green-btn" id="artistPlayAllBtn">Play All</button>
+            <button class="sp-outline-btn" id="artistRadioBtn">Start Radio</button>
+          </div>
+        </div>
+        <div class="section-head"><h2>All Songs</h2></div>
+        <div id="artistSongsList"></div>
+        ${albums.length ? `<div class="section-block" style="margin-top:18px"><div class="section-head"><h2>Albums</h2></div><div class="h-scroll">${albums.map((a) => `<article class="sp-card" data-alb="${esc(a.title)}"><img class="sp-card-art" src="${esc(a.thumbnail || thumb)}" alt="" /><div class="sp-card-title">${esc(a.title)}</div></article>`).join("")}</div></div>` : ""}
+        ${singles.length ? `<div class="section-block" style="margin-top:18px"><div class="section-head"><h2>Singles</h2></div><div class="h-scroll">${singles.map((sg) => `<article class="sp-card" data-sng="${esc(sg.title)}"><img class="sp-card-art" src="${esc(sg.thumbnail || thumb)}" alt="" /><div class="sp-card-title">${esc(sg.title)}</div></article>`).join("")}</div></div>` : ""}`;
+      renderTrackList($("artistSongsList"), songs, { showDownload: true, showAdd: true });
+      $("artistPlayAllBtn").onclick = () => { if (songs.length) playFromList(songs, 0); };
+      $("artistRadioBtn").onclick = () => {
+        const seed = songs[0] || { id: "", title: clean, artist: data.name || clean, thumbnail: thumb };
+        startSongRadio(seed, "artist");
+      };
+      box.querySelectorAll("[data-alb],[data-sng]").forEach((card) => {
+        card.onclick = () => {
+          const q = `${data.name || clean} ${card.dataset.alb || card.dataset.sng}`;
+          navigate("search");
+          $("searchInput").value = q;
+          $("clearSearchBtn").hidden = false;
+          doSearch(q);
+        };
+      });
+    } catch {
+      box.innerHTML = `<div class="empty-state"><p>Could not load songs for ${esc(clean)}.</p></div>`;
+    }
+  }
+
   function renderHomeSections(sections) {
     const el = $("homeSectionsContainer");
     if (!sections.length) { el.innerHTML = `<div class="empty-state"><p>No songs available right now.</p></div>`; return; }
@@ -684,12 +737,16 @@
             <article class="sp-card" data-sec="${sIdx}" data-idx="${tIdx}">
               <img class="sp-card-art" src="${esc(t.thumbnail)}" alt="" loading="lazy" />
               <div class="sp-card-title">${esc(t.title)}</div>
-              <div class="muted small ellipsis">${esc(t.artist)}</div>
+              <div class="muted small ellipsis artist-link" data-open-artist="${esc(t.artist)}">${esc(t.artist)}</div>
             </article>`).join("")}
         </div>
       </div>`).join("");
     el.querySelectorAll(".sp-card").forEach((card) => {
-      card.onclick = () => playFromList(sections[Number(card.dataset.sec)].tracks, Number(card.dataset.idx));
+      card.onclick = (e) => {
+        const art = e.target.closest("[data-open-artist]");
+        if (art) { e.stopPropagation(); openArtistProfile(art.dataset.openArtist); return; }
+        playFromList(sections[Number(card.dataset.sec)].tracks, Number(card.dataset.idx));
+      };
     });
   }
 
@@ -722,7 +779,7 @@
     browse.hidden = true; resBox.hidden = false;
     resBox.innerHTML = `<div class="loading-box">Searching “${esc(q)}”...</div>`;
     try {
-      const res = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(q)}&limit=20`));
+      const res = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(q)}&limit=30`));
       const data = await res.json();
       state.searchResults = data.tracks || [];
       renderTrackList(resBox, state.searchResults, { showDownload: true, showAdd: true });
@@ -740,7 +797,7 @@
         <img class="track-thumb" src="${esc(t.thumbnail || "logo-mark.png")}" alt="" loading="lazy" />
         <div class="track-info">
           <div class="track-title ellipsis">${esc(t.title)}</div>
-          <div class="muted small ellipsis">${esc(t.artist)}${offline ? " • Offline" : ""}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</div>
+          <div class="muted small ellipsis"><span class="artist-link" data-open-artist="${esc(t.artist)}">${esc(t.artist)}</span>${offline ? " • Offline" : ""}${t.duration ? ` • ${fmtTime(t.duration)}` : ""}</div>
         </div>
         <div class="track-actions">
           <button class="icon-btn" data-act="radio" title="Start Radio">◉</button>
@@ -756,6 +813,8 @@
       const idx = Number(row.dataset.tidx);
       const track = tracks[idx];
       row.onclick = (e) => {
+        const artBtn = e.target.closest("[data-open-artist]");
+        if (artBtn) { e.stopPropagation(); openArtistProfile(artBtn.dataset.openArtist); return; }
         const actBtn = e.target.closest("[data-act]");
         if (actBtn) {
           e.stopPropagation();
@@ -829,7 +888,7 @@
         artist: seedTrack.artist || "",
         mode: mode || "song",
         region: state.settings.region || "BD",
-        limit: "15",
+        limit: "30",
         exclude,
       });
       const res = await fetch(apiUrl(`/api/radio/auto?${qs.toString()}`));
@@ -1300,6 +1359,8 @@
     const liked = t && isLiked(t.id);
     $("playerTitle").textContent = title; $("playerArtist").textContent = artist; $("playerThumb").src = thumb;
     $("sheetTitle").textContent = title; $("sheetArtist").textContent = artist; $("sheetThumb").src = thumb;
+    $("sheetArtist").classList.toggle("artist-link", !!t && !t.isRadio);
+    $("sheetArtist").onclick = t && !t.isRadio ? () => openArtistProfile(t.artist) : null;
     $("playingFromLabel").textContent = t && t.isRadio ? "Live Radio" : "Fahmusic";
     $("btnLikeCurrent").textContent = liked ? "♥" : "♡"; $("btnLikeCurrent").classList.toggle("active", !!liked);
     $("sheetLikeBtn").textContent = liked ? "♥" : "♡"; $("sheetLikeBtn").classList.toggle("active", !!liked);

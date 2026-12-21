@@ -74,6 +74,10 @@ data class UiState(
     val radioTabLoading: Boolean = false,
     val wrappedEditorial: WrappedEditorial2026 = WrappedEditorial2026(),
     val wrappedEditorialLoading: Boolean = false,
+    val artistProfileName: String = "",
+    val artistProfileThumb: String = "",
+    val artistSections: List<HomeSection> = emptyList(),
+    val artistProfileLoading: Boolean = false,
     val homeLoading: Boolean = true,
     val homeError: String? = null,
     val searchQuery: String = "",
@@ -632,6 +636,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(overlayPage = page, showProfileDrawer = false) }
     }
 
+    fun openArtistProfile(artistName: String) {
+        val clean = artistName.split(",", "•", "|").firstOrNull()?.trim().orEmpty()
+        if (clean.isBlank() || clean.equals("Unknown Artist", ignoreCase = true)) return
+        _state.update {
+            it.copy(
+                overlayPage = OverlayPage.ARTIST,
+                showNowPlayingSheet = false,
+                showProfileDrawer = false,
+                artistProfileName = clean,
+                artistProfileThumb = "",
+                artistSections = emptyList(),
+                artistProfileLoading = true,
+            )
+        }
+        viewModelScope.launch {
+            val sections = repo.getArtistDiscography(clean, _state.value.settings.resolvedRegion())
+            val firstSec = sections.firstOrNull()
+            _state.update {
+                it.copy(
+                    artistProfileName = firstSec?.query?.ifBlank { clean } ?: clean,
+                    artistProfileThumb = firstSec?.headerArtistImageUrl.orEmpty(),
+                    artistSections = sections,
+                    artistProfileLoading = false,
+                )
+            }
+        }
+    }
+
     fun setProfileDrawer(show: Boolean) = _state.update { it.copy(showProfileDrawer = show) }
     fun setCreateSheet(show: Boolean) = _state.update { it.copy(showCreateSheet = show) }
 
@@ -669,7 +701,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val items = repo.getRadioTracks(
                 seed = seed,
-                limit = 18,
+                limit = 35,
                 region = st.settings.resolvedRegion(),
                 apiKey = st.settings.youtubeApiKey,
                 mode = mode,
@@ -957,7 +989,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             repo.getRadioTracks(
                 seed = seed,
-                limit = 15,
+                limit = 30,
                 region = _state.value.settings.resolvedRegion(),
                 apiKey = _state.value.settings.youtubeApiKey,
                 mode = mode,

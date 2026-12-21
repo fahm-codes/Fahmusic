@@ -41,6 +41,28 @@ def run_checks() -> None:
     assert not main._is_valid_single_music_track({"title": "HEART TOUCHING SHORT FILM: Bagdhara", "artist": "Bagdhara Media", "duration": 300})
     assert main._parse_iso_duration("PT4M15S") == 255
 
+    # 4b. InnerTube YouTube Music parsers & filter params
+    assert main.YTM_FILTER_PARAMS["SONGS"]
+    assert main.YTM_FILTER_PARAMS["ALBUMS"]
+    assert main.YTM_FILTER_PARAMS["ARTISTS"]
+    assert main._parse_clock_seconds("3:45") == 225
+    assert main._parse_clock_seconds("1:02:03") == 3723
+    parsed_song = main._parse_ytm_responsive_track({
+        "playlistItemData": {"videoId": "dQw4w9WgXcQ"},
+        "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Amar Kobita"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "BAGDHARA - Topic"}, {"text": " • "}, {"text": "4:05"}]}}},
+        ],
+    })
+    assert parsed_song is not None and parsed_song["artist"] == "BAGDHARA" and parsed_song["duration"] == 245
+    parsed_next = main._parse_ytm_panel_track({
+        "videoId": "dQw4w9WgXcQ",
+        "title": {"runs": [{"text": "Next Official Song"}]},
+        "shortBylineText": {"runs": [{"text": "Artist - Topic • 1M views"}]},
+        "lengthText": {"runs": [{"text": "3:10"}]},
+    })
+    assert parsed_next is not None and parsed_next["artist"] == "Artist" and parsed_next["duration"] == 190
+
     # 5. Required API routes exist & live FM list removed
     assert not hasattr(main, "RADIO_STATIONS"), "Live FM RADIO_STATIONS should be removed"
     routes = {r.path for r in main.app.routes}
@@ -48,6 +70,8 @@ def run_checks() -> None:
         "/api/health",
         "/api/home",
         "/api/search",
+        "/api/artist",
+        "/api/artist/{browse_id}",
         "/api/radio/auto",
         "/api/radio/{video_id}",
         "/api/wrapped/2026",
